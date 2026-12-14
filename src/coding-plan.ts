@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createDecipheriv, createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -56,27 +57,71 @@ async function readObject(path: string, optional = false) {
   }
 }
 
-async function readOsCredentialSecret(credentialsPath: string) {
-  if (platform() !== "darwin")
-    throw failure("OS-backed desktop sign-in is only supported on macOS.");
-  const account = createHash("sha256")
-    .update(resolve(credentialsPath))
-    .digest("hex");
-  try {
-    const { stdout } = await promisify(execFile)(
-      "security",
-      [
+// The desktop stores the key that encrypts credentials.json in the OS keyring,
+// keyed by the credentials path: Keychain on macOS, Secret Service on Linux.
+const keyringService = "ZCode Credential Encryption";
+
+/** Keyring lookup that returns the encryption key for a credentials file. */
+export function credentialStoreCommand(
+  os: NodeJS.Platform,
+  account: string,
+): { command: string; args: string[] } | undefined {
+  if (os === "darwin")
+    return {
+      command: "security",
+      args: [
         "find-generic-password",
         "-s",
-        "ZCode Credential Encryption",
+        keyringService,
         "-a",
         account,
         "-w",
       ],
-      { timeout: 10_000, maxBuffer: 4096 },
+    };
+  if (os === "linux")
+    return {
+      command: "secret-tool",
+      args: ["lookup", "service", keyringService, "username", account],
+    };
+  return undefined;
+}
+
+/**
+ * A headless host has no session bus in its environment; fall back to the
+ * per-user bus socket so `secret-tool` can reach the unlocked login keyring.
+ */
+function keyringEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (platform() !== "linux" || env.DBUS_SESSION_BUS_ADDRESS) return env;
+  const bus = join(
+    env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`,
+    "bus",
+  );
+  if (existsSync(bus)) env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${bus}`;
+  return env;
+}
+
+async function readOsCredentialSecret(credentialsPath: string) {
+  const entry = credentialStoreCommand(
+    platform(),
+    hash(resolve(credentialsPath)),
+  );
+  if (!entry)
+    throw failure(
+      `OS-backed desktop sign-in is not supported on ${platform()}.`,
     );
+  try {
+    const { stdout } = await promisify(execFile)(entry.command, entry.args, {
+      timeout: 10_000,
+      maxBuffer: 4096,
+      env: keyringEnv(),
+    });
     return stdout.trim();
-  } catch {
+  } catch (error) {
+    if (entry.command === "secret-tool" && record(error).code === "ENOENT")
+      throw failure(
+        "cannot read the desktop sign-in: install secret-tool (libsecret-tools) so bb can open the Linux keyring.",
+      );
     throw failure(
       "cannot read desktop sign-in from the OS credential store. Unlock it and reconnect Coding Plan in ZCode.",
     );

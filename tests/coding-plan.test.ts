@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CodingPlanHost } from "../src/coding-plan.js";
+import { CodingPlanHost, credentialStoreCommand } from "../src/coding-plan.js";
 import { record } from "../src/protocol.js";
 
 const hosts: CodingPlanHost[] = [];
@@ -573,3 +573,28 @@ it.each(["http-500", "no-plan", "not-signed-in"])(
     expect(await f.host.usageWindows()).toBeUndefined();
   },
 );
+
+it("reads the desktop encryption key from the OS keyring", () => {
+  expect(credentialStoreCommand("darwin", "account")).toEqual({
+    command: "security",
+    args: [
+      "find-generic-password",
+      "-s",
+      "ZCode Credential Encryption",
+      "-a",
+      "account",
+      "-w",
+    ],
+  });
+  expect(credentialStoreCommand("linux", "account")).toEqual({
+    command: "secret-tool",
+    args: [
+      "lookup",
+      "service",
+      "ZCode Credential Encryption",
+      "username",
+      "account",
+    ],
+  });
+  expect(credentialStoreCommand("freebsd", "account")).toBeUndefined();
+});

@@ -177,9 +177,11 @@ Model names and efforts come from the installed catalog; no effort options
 are invented by the plugin.
 
 The plugin reads `~/.zcode/v2/credentials.json` and `setting.json`, including
-ZCode's legacy encrypted format and 4.0's `enc:v2:os` format. For the latter on
-macOS it reads the `ZCode Credential Encryption` key from the login Keychain;
-allow the bb/Node process access if macOS prompts. It exchanges the existing
+ZCode's legacy encrypted format and 4.0's `enc:v2:os` format. For the latter it
+reads the `ZCode Credential Encryption` key from the OS credential store: the
+login Keychain on macOS (allow the bb/Node process access if macOS prompts) and
+the Secret Service keyring on Linux through `secret-tool`, which needs
+`libsecret-tools` and an unlocked login keyring. It exchanges the existing
 desktop login for short-lived project tokens using fixed official account endpoints, checks
 the subscription, and holds those tokens only in memory. It does not create
 API keys or modify desktop credentials. Raw child-protocol recording is disabled
@@ -187,7 +189,10 @@ because authentication replies contain credentials. Signing out or switching
 accounts invalidates the current bb session's credentials.
 
 On macOS, the standard ZCode app supplies its builtin catalog and app version.
-Custom installations must supply `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` and
+On Linux, the plugin uses the newest version in ZCode's runtime cache
+(`~/.zcode/v2/runtime/provider/<platform>/<version>/`) and its catalog for the
+configured endpoint. Custom installations must supply
+`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` and
 `ZCODE_APP_VERSION` in bb's environment. `ZCODE_DATA_BASE_DIR` and
 `ZCODE_CREDENTIAL_SECRET`, when used, must match ZCode. Both builtin and personal
 catalog paths are passed explicitly to keep account-overlay revisions aligned.

@@ -260,3 +260,151 @@ it("pins both provider paths so account overlays use the CLI's builtin revision"
     "/isolated/.zcode/v2/provider_config.json",
   );
 });
+
+it("takes the desktop version from ZCode's runtime cache when no version is set", () => {
+  const root = mkdtempSync(join(tmpdir(), "bb-zcode-runtime-version-"));
+  const platform = `${process.platform === "win32" ? "windows" : process.platform}-${
+    process.arch === "arm64"
+      ? "aarch64"
+      : process.arch === "x64"
+        ? "x86_64"
+        : process.arch
+  }`;
+  const endpoint = "endpoint-78d7c3bef4024722642626fe3669a799";
+  for (const version of ["4.0.0", "4.1.2"]) {
+    const directory = join(
+      root,
+      ".zcode",
+      "v2",
+      "runtime",
+      "provider",
+      platform,
+      version,
+      endpoint,
+    );
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "zcode-builtin.json"), "{}");
+  }
+  const launch = resolveLaunch(
+    { executable: "/opt/ZCode/resources/glm/zcode.cjs" },
+    { HOME: root, ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai" },
+  );
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(
+    join(
+      root,
+      ".zcode",
+      "v2",
+      "runtime",
+      "provider",
+      platform,
+      "4.1.2",
+      endpoint,
+      "zcode-builtin.json",
+    ),
+  );
+});
+
+function runtimeCacheFixture(prefix: string, versions: string[]) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const platform = `${process.platform === "win32" ? "windows" : process.platform}-${
+    process.arch === "arm64"
+      ? "aarch64"
+      : process.arch === "x64"
+        ? "x86_64"
+        : process.arch
+  }`;
+  const endpoint = "endpoint-78d7c3bef4024722642626fe3669a799";
+  const catalogFor = (version: string) =>
+    join(
+      root,
+      ".zcode",
+      "v2",
+      "runtime",
+      "provider",
+      platform,
+      version,
+      endpoint,
+      "zcode-builtin.json",
+    );
+  for (const version of versions) {
+    const catalog = catalogFor(version);
+    mkdirSync(join(catalog, ".."), { recursive: true });
+    writeFileSync(catalog, "{}");
+  }
+  const bundled = join(
+    root,
+    "app",
+    "resources",
+    "config",
+    "provider",
+    "zcode-builtin.json",
+  );
+  mkdirSync(join(bundled, ".."), { recursive: true });
+  writeFileSync(bundled, "{}");
+  const executable = join(root, "app", "resources", "glm", "zcode.cjs");
+  return { root, bundled, executable, catalogFor };
+}
+
+it("keeps the bundled catalog when the known desktop version has no runtime cache", () => {
+  const f = runtimeCacheFixture("bb-zcode-known-version-", ["4.0.0"]);
+  const launch = resolveLaunch(
+    { executable: f.executable },
+    {
+      HOME: f.root,
+      ZCODE_APP_VERSION: "4.1.2",
+      ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai",
+    },
+  );
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(f.bundled);
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
+});
+
+it("still uses the runtime cache of the known desktop version when it exists", () => {
+  const f = runtimeCacheFixture("bb-zcode-known-cached-", ["4.0.0", "4.1.2"]);
+  const launch = resolveLaunch(
+    { executable: f.executable },
+    {
+      HOME: f.root,
+      ZCODE_APP_VERSION: "4.1.2",
+      ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai",
+    },
+  );
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(
+    f.catalogFor("4.1.2"),
+  );
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
+});
+
+it("prefers a release cache over the matching prerelease cache", () => {
+  const f = runtimeCacheFixture("bb-zcode-prerelease-", [
+    "4.1.2-beta.1",
+    "4.1.2",
+    "4.1.2-beta.2",
+    "4.0.0",
+  ]);
+  const launch = resolveLaunch(
+    { executable: f.executable },
+    { HOME: f.root, ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai" },
+  );
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(
+    f.catalogFor("4.1.2"),
+  );
+});
+
+it("orders prerelease caches of the same release newest first", () => {
+  const f = runtimeCacheFixture("bb-zcode-prerelease-only-", [
+    "4.2.0-beta.2",
+    "4.2.0-beta.10",
+    "4.1.2",
+  ]);
+  const launch = resolveLaunch(
+    { executable: f.executable },
+    { HOME: f.root, ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai" },
+  );
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.2.0-beta.10");
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(
+    f.catalogFor("4.2.0-beta.10"),
+  );
+});
