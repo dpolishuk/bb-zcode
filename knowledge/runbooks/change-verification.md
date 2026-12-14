@@ -85,8 +85,17 @@ Keep these distinctions explicit in PR descriptions and validation records
 - A model catalog or healthy protocol probe is **not** proof of authenticated
   model connectivity.
 - Real-CLI fixtures use deterministic loopback inference; paid production
-  inference, personal-provider authentication, and Linux/Windows operation
+  inference, personal-provider authentication, and Windows operation
   remain unverified.
+- Linux Coding Plan sign-in through the Secret Service keyring was verified
+  live by the PR #17 author on Ubuntu 26.04 with ZCode Desktop 4.1.2 (CLI
+  0.18.3) and bb 0.50.1: keyring decryption, project-token exchange,
+  subscription check, `model/list` with the Coding Plan models, and a bb
+  thread answering with GLM-5.4. Linux coverage is limited to that backend
+  (`libsecret-tools` installed, login keyring unlocked); a desktop that fell
+  back to a plaintext key store is not handled. CI still exercises only
+  synthetic fixtures, so keyring changes need a manual Linux run like that
+  one.
 - `npm audit` and formatting are part of the release record, not proof of
   runtime behavior.
 

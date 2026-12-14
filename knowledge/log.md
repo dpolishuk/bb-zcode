@@ -1,5 +1,21 @@
 # Knowledge log
 
+## 2026-12-14 (Linux Secret Service sign-in, PR #17 review)
+
+- **Added** Linux support for OS-backed desktop sign-in: `CodingPlanHost`
+  reads the `ZCode Credential Encryption` key with `secret-tool` from the
+  Secret Service keyring, and when `ZCODE_APP_VERSION` is unset the desktop
+  version and catalog come from ZCode's runtime cache. Recorded the keyring
+  backends and the cache-selection rules in
+  [protocol contracts](contracts/protocol-contracts.md), and the Ubuntu live
+  verification with its limits in
+  [change verification](runbooks/change-verification.md).
+- **Fixed** review findings in `src/launch.ts`: a known desktop version
+  without its own runtime cache no longer falls back to an older cached
+  catalog (the app-bundled JSON and the known version are kept), and version
+  ordering now sorts a release above its prereleases (`4.1.2` above
+  `4.1.2-beta.1`). Both cases have regressions in `tests/protocol.test.ts`.
+
 ## 2026-11-23 (Desktop 4.0 runtime model catalog)
 
 - **Fixed** remotely enabled models missing from bb. Desktop showed GLM-5.4

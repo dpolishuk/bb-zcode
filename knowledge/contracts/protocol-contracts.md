@@ -130,12 +130,18 @@ getState,ensureReady,stop,restart}` — unused for now; they recover a faulted
   reporting share this resolver, so they cannot select different fallback
   identities. Valid explicit selections and aliases are unchanged. Desktop 4.0
   also stores credentials as `enc:v2:os:<key fingerprint>:<iv>.<tag>.<data>`.
-  `CodingPlanHost` reads the 32-byte key from the macOS
-  `ZCode Credential Encryption` generic-password entry whose account is the
-  SHA-256 hex of the resolved credentials path, validates the embedded key
-  fingerprint, and decrypts only in memory. Without this path Desktop shows
-  models while the bb-launched CLI has an empty catalog and no plan binding.
-  Keychain errors use sanitized account errors; secrets never enter logs or
+  `CodingPlanHost` reads the 32-byte key from the OS credential store entry
+  `ZCode Credential Encryption` whose account is the SHA-256 hex of the resolved
+  credentials path, validates the embedded key fingerprint, and decrypts only in
+  memory. The lookup is per platform: `security find-generic-password` on the
+  macOS login Keychain, and `secret-tool lookup` against the Linux Secret
+  Service keyring (needs `libsecret-tools` and an unlocked login keyring; a
+  headless host without `DBUS_SESSION_BUS_ADDRESS` falls back to the per-user
+  bus socket `$XDG_RUNTIME_DIR/bus`). Other platforms report that OS-backed
+  desktop sign-in is not supported there.
+  Without this path Desktop shows models while the bb-launched CLI has an empty
+  catalog and no plan binding.
+  Keyring errors use sanitized account errors; secrets never enter logs or
   plugin settings. Launch resolution also prefers the downloaded runtime
   catalog at `runtime/provider/<platform>/<app version>/endpoint-<sha256(origin)
 prefix>/zcode-builtin.json` over the app-bundled JSON when it exists. This
@@ -143,6 +149,20 @@ prefix>/zcode-builtin.json` over the app-bundled JSON when it exists. This
   CLI's active catalog and exposes remotely enabled models such as GLM-5.4
   without hardcoding them. The resolved app version is passed explicitly because
   it can no longer be inferred from the catalog's relative path.
+
+  Desktop version and cache selection (PR #17, Linux support): the version
+  comes from `ZCODE_APP_VERSION`, else the macOS bundle `Info.plist`, else the
+  newest version directory in the platform's runtime cache. When the version
+  is known from the environment or the plist, only that version's runtime
+  catalog is used; if it is absent, the app-bundled JSON stays in effect and
+  the known version is still sent, so a catalog cached by an older desktop
+  cannot hide newer bundled models or report a stale `clientVersion`. Only
+  when the version is unknown does the newest cached catalog stand in for it.
+  Cached versions are ordered by numeric core version, and a release sorts
+  above its own prereleases (`4.1.2` before `4.1.2-beta.1`); among
+  prereleases, dot-separated identifiers compare numerically when both are
+  numeric and otherwise lexically. Regressions:
+  `tests/protocol.test.ts`.
 
 ## Translation rules
 

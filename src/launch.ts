@@ -72,20 +72,38 @@ function endpointDir(env: NodeJS.ProcessEnv): string | undefined {
   return `endpoint-${createHash("sha256").update(origin).digest("hex").slice(0, 32)}`;
 }
 
-function newestFirst(a: string, b: string): number {
-  const left = a.split(/[.-]/);
-  const right = b.split(/[.-]/);
+function prereleaseOf(version: string): string[] {
+  const dash = version.indexOf("-");
+  return dash < 0 ? [] : version.slice(dash + 1).split(".");
+}
+
+/** Ascending semver-style order: a release outranks its own prereleases. */
+function comparePrerelease(left: string[], right: string[]): number {
+  if (!left.length || !right.length)
+    return left.length ? -1 : right.length ? 1 : 0;
   for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const l = Number(left[i] ?? 0);
-    const r = Number(right[i] ?? 0);
-    if (Number.isFinite(l) && Number.isFinite(r)) {
-      if (l !== r) return r - l;
-    } else {
-      const order = String(right[i] ?? "").localeCompare(String(left[i] ?? ""));
-      if (order !== 0) return order;
-    }
+    const l = left[i];
+    const r = right[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    if (l === r) continue;
+    const ln = /^\d+$/.test(l);
+    const rn = /^\d+$/.test(r);
+    if (ln && rn) return Number(l) - Number(r);
+    if (ln !== rn) return ln ? -1 : 1;
+    return l < r ? -1 : 1;
   }
   return 0;
+}
+
+function newestFirst(a: string, b: string): number {
+  const left = a.split("-")[0].split(".");
+  const right = b.split("-")[0].split(".");
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const order = Number(right[i] ?? 0) - Number(left[i] ?? 0);
+    if (order !== 0) return order;
+  }
+  return comparePrerelease(prereleaseOf(b), prereleaseOf(a));
 }
 
 /** Desktop versions ZCode left in its runtime cache, newest first. */
@@ -125,14 +143,35 @@ function desktopVersion(
   return runtimeVersions(env)[0];
 }
 
+/**
+ * Whether the desktop version is stated by the host rather than guessed from
+ * the runtime cache: ZCODE_APP_VERSION, or a readable macOS app bundle plist.
+ */
+function desktopVersionIsKnown(
+  env: NodeJS.ProcessEnv,
+  executable: string,
+): boolean {
+  if (env.ZCODE_APP_VERSION?.trim()) return true;
+  if (process.platform === "darwin" && executable === bundle) {
+    try {
+      accessSync("/Applications/ZCode.app/Contents/Info.plist", constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function runtimeCatalog(env: NodeJS.ProcessEnv, executable: string) {
   const endpoint = endpointDir(env);
   if (!endpoint) return undefined;
-  const version = desktopVersion(env, executable);
-  const candidates = [
-    ...(version ? [version] : []),
-    ...runtimeVersions(env).filter((entry) => entry !== version),
-  ];
+  // A known desktop version only trusts its own cache; a catalog cached by an
+  // older desktop must not replace the current app-bundled JSON. Only when the
+  // version is unknown does the newest cached catalog stand in for it.
+  const known = desktopVersionIsKnown(env, executable);
+  const version = known ? desktopVersion(env, executable) : undefined;
+  const candidates = known ? (version ? [version] : []) : runtimeVersions(env);
   for (const candidate of candidates) {
     const path = join(
       runtimeRoot(env),
