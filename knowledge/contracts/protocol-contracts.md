@@ -167,8 +167,11 @@ prefix>/zcode-builtin.json` over the app-bundled JSON when it exists. This
   refreshes retain the discovered windows. A new/resumed session refreshes
   them from the catalog. Advertised budget variants are
   smaller than the native window and reuse the base model's reasoning
-  choices. A saved variant remains resolvable if window metadata shrinks or
-  is missing, and never enlarges a known native window. The budget caps bb's
+  choices. The `contextBudgetVariantsEnabled` setting (default true) hides
+  variants from `model/list` when off; saved variant selections remain
+  resolvable and keep their reporting budget. A saved variant remains
+  resolvable if window metadata shrinks or is missing, and never enlarges a
+  known native window. The budget caps bb's
   meter and usage fields; it does not constrain native inference or
   compaction. Selection lifetime is defined by
   [Session invariants](../architecture/session-invariants.md#context-selection-lifetime).

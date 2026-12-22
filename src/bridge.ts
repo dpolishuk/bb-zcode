@@ -2622,7 +2622,12 @@ export function createBridge(
             : available[0]
               ? `${available[0].ref.providerId}/${available[0].ref.modelId}`
               : undefined;
-          const budgetVariants = contextBudgetVariants(snapshot);
+          // The opt-out hides variants from the picker only: saved variant
+          // selections keep resolving through contextBudgetVariants().
+          const budgetVariants = runtimeSettings(p.providerOptions).preferences
+            .contextBudgetVariantsEnabled
+            ? contextBudgetVariants(snapshot)
+            : [];
           result(id, {
             models: available.length
               ? available.flatMap((model) => {

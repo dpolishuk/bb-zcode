@@ -883,6 +883,40 @@ it("lists a context-budget variant next to each model with a larger native windo
   });
 });
 
+it("hides context-budget variants from model/list when disabled", async () => {
+  const h = harness();
+  h.snapshot.settings.model.available[0].contextWindow = 1000000;
+  const reply = await h.rpc("model/list", {
+    cwd: h.cwd,
+    providerOptions: {
+      ...options.providerOptions,
+      contextBudgetVariantsEnabled: false,
+    },
+  });
+  expect(reply.error).toBeUndefined();
+  const models = record(reply.result).models as Record<string, unknown>[];
+  expect(models).toHaveLength(1);
+  expect(models[0]).toMatchObject({ id: "test/model", displayName: "Model" });
+});
+
+it("keeps resolving a saved context-budget variant when listing is disabled", async () => {
+  const h = harness();
+  h.snapshot.settings.model.available[0].contextWindow = 1000000;
+  await h.start({
+    options: {
+      ...options,
+      providerOptions: {
+        ...options.providerOptions,
+        contextBudgetVariantsEnabled: false,
+      },
+      model: "test/model-256k",
+    },
+  });
+  expect(h.deltas().find((d) => d.kind === "contextWindow")).toMatchObject({
+    size: 256000,
+  });
+});
+
 it("runs budget variants on the base native model and caps context reporting", async () => {
   const h = harness();
   h.snapshot.settings.model.available[0].contextWindow = 1000000;

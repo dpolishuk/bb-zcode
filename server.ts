@@ -54,6 +54,13 @@ export default async function plugin(bb: BbPluginApi) {
         "Enable ZCode's native find and grep enhancements in new sessions.",
       default: false,
     },
+    contextBudgetVariantsEnabled: {
+      type: "boolean",
+      label: "Context-budget model variants",
+      description:
+        "List smaller context-budget variants of models (for example GLM-5.3 (256K)) in the bb model picker. Saved variant selections stay resolvable when off.",
+      default: true,
+    },
     mcpServers: {
       type: "string",
       label: "MCP servers",
@@ -134,6 +141,7 @@ export default async function plugin(bb: BbPluginApi) {
     nodeExecutable: string;
     memoryEnabled: boolean;
     nativeSearchEnhancementsEnabled: boolean;
+    contextBudgetVariantsEnabled: boolean;
     mcpServers: string;
     subagents: string;
     bbToolsEnabled: boolean;
@@ -154,6 +162,7 @@ export default async function plugin(bb: BbPluginApi) {
       nodeExecutable: values.nodeExecutable,
       memoryEnabled: values.memoryEnabled,
       nativeSearchEnhancementsEnabled: values.nativeSearchEnhancementsEnabled,
+      contextBudgetVariantsEnabled: values.contextBudgetVariantsEnabled,
       mcpServers: values.mcpServers,
       subagents: values.subagents,
       bbToolsEnabled: values.bbToolsEnabled,
