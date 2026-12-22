@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add the `contextBudgetVariantsEnabled` setting (default on) to remove the
+  plugin-generated context-budget model variants (for example `GLM-5.3 (256K)`)
+  from the bb model picker. A variant already selected keeps resolving and
+  reporting its budget until another model is chosen.
+
 ## 0.17.1 — 2026-11-23
 
 - Keep existing threads usable after ZCode Desktop 4.0 removes their saved

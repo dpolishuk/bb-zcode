@@ -9,6 +9,7 @@
 | `args`                            | `[]`        | JSON array of arguments before `app-server`, passed without a shell                            |
 | `memoryEnabled`                   | `false`     | Allow native ZCode memory in new sessions                                                      |
 | `nativeSearchEnhancementsEnabled` | `false`     | Enable native enhanced find/grep in new sessions                                               |
+| `contextBudgetVariantsEnabled`    | `true`      | List smaller context-budget model variants in the bb model picker                              |
 | `bbToolsEnabled`                  | `false`     | Enable the bb tool bridge; overrides native CLI MCP server list                                |
 | `automationsEnabled`              | `false`     | Let sessions create scheduled tasks (Cron tools) and run them while bb is open                 |
 | `offPeakTasksEnabled`             | `false`     | Let sessions queue idle-time (off-peak) tasks; runs consume Coding Plan quota                  |
@@ -148,6 +149,12 @@ the `causalityGraph` display payload, run reads) is pinned in
 Model IDs use `providerId/modelId`; model and reasoning options come from
 ZCode. Unsupported or stale reasoning choices fall back to a native model
 default, as required by bb's bridge contract.
+
+Models with a larger native window also list context-budget variants such as
+`GLM-5.3 (256K)` next to `GLM-5.3 (1M)`. A variant runs the base model but caps
+the window reported to bb. Disable `contextBudgetVariantsEnabled` to remove
+these variants from the model picker; a variant selected before disabling
+keeps resolving and reporting its budget until another model is chosen.
 
 The fallback **ZCode models unavailable** entry appears while the catalog is
 unavailable. It does not prove that a provider is authenticated. Likewise,

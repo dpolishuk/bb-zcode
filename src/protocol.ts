@@ -250,6 +250,7 @@ export const DEFAULT_MODEL = {
 };
 export const RUNTIME_PREFERENCES = {
   appControlEnabled: false,
+  contextBudgetVariantsEnabled: true,
   nativeSearchEnhancementsEnabled: false,
   subagentRuntimeConfigEnabled: false,
   memoryEnabled: false,

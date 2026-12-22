@@ -1,5 +1,13 @@
 # Knowledge log
 
+## 2026-11-23 (context-budget variants opt-out)
+
+- **Added** `contextBudgetVariantsEnabled` plugin setting (default true).
+  Turning it off removes plugin-generated context-budget variants (for example
+  `GLM-5.3 (256K)`) from `model/list`; saved variant selections keep resolving
+  and reporting their budget. Updated the protocol contract and configuration
+  docs.
+
 ## 2026-11-23 (Desktop 4.0 runtime model catalog)
 
 - **Fixed** remotely enabled models missing from bb. Desktop showed GLM-5.4
