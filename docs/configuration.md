@@ -181,7 +181,12 @@ ZCode's legacy encrypted format and 4.0's `enc:v2:os` format. For the latter it
 reads the `ZCode Credential Encryption` key from the OS credential store: the
 login Keychain on macOS (allow the bb/Node process access if macOS prompts) and
 the Secret Service keyring on Linux through `secret-tool`, which needs
-`libsecret-tools` and an unlocked login keyring. It exchanges the existing
+`libsecret-tools` and an unlocked login keyring. A desktop that has no keyring
+to bind to stores the sign-in as `enc:v2:env` instead, keyed by a managed
+secret: `ZCODE_CREDENTIAL_SECRET`, the file named by
+`ZCODE_CREDENTIAL_SECRET_FILE`, or the user-only `~/.zcode/v2/credential-secret`
+ZCode creates beside the credentials. The plugin reads that secret the same
+way and does not need the keyring in that case. It exchanges the existing
 desktop login for short-lived project tokens using fixed official account endpoints, checks
 the subscription, and holds those tokens only in memory. It does not create
 API keys or modify desktop credentials. Raw child-protocol recording is disabled

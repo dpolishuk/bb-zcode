@@ -1,5 +1,5 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ const hosts: CodingPlanHost[] = [];
 afterEach(() => hosts.splice(0).forEach((host) => host.close()));
 function fixture(
   family: "zai" | "bigmodel" = "zai",
-  encrypted: boolean | "os" = false,
+  encrypted: boolean | "os" | "env" = false,
 ) {
   const root = mkdtempSync(join(tmpdir(), "bb-zcode-account-"));
   const data = join(root, ".zcode", "v2");
@@ -43,20 +43,29 @@ function fixture(
     }),
   };
   const osKey = randomBytes(32);
+  // The secret ZCode keeps beside credentials.json when it has no keyring.
+  const managedSecret = randomBytes(48).toString("base64url");
+  const managedKey = createHash("sha256").update(managedSecret).digest();
   const encrypt = (value: string) => {
     const iv = randomBytes(12);
-    const cipher = createCipheriv(
-      "aes-256-gcm",
+    const key =
       encrypted === "os"
         ? osKey
-        : createHash("sha256").update("test-secret").digest(),
-      iv,
-    );
+        : encrypted === "env"
+          ? managedKey
+          : createHash("sha256").update("test-secret").digest();
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
     const data = Buffer.concat([cipher.update(value), cipher.final()]);
+    const fingerprint = createHash("sha256")
+      .update(key)
+      .digest("hex")
+      .slice(0, 24);
     const prefix =
       encrypted === "os"
-        ? `enc:v2:os:${createHash("sha256").update(osKey).digest("hex").slice(0, 24)}:`
-        : "enc:v1:";
+        ? `enc:v2:os:${fingerprint}:`
+        : encrypted === "env"
+          ? `enc:v2:env:${fingerprint}:`
+          : "enc:v1:";
     return `${prefix}${iv.toString("base64url")}.${cipher.getAuthTag().toString("base64url")}.${data.toString("base64url")}`;
   };
   const save = () =>
@@ -80,6 +89,9 @@ function fixture(
       },
     }),
   );
+  const writeManagedSecret = (secret: string) =>
+    writeFileSync(join(data, "credential-secret"), secret, { mode: 0o600 });
+  if (encrypted === "env") writeManagedSecret(managedSecret);
   let now = 1_800_000_000_000;
   let tokenCount = 0;
   let intercept: ((path: string) => unknown) | undefined;
@@ -183,6 +195,7 @@ function fixture(
     credentials,
     readOsSecret,
     save,
+    writeManagedSecret,
     providerId,
     builtin,
     intercept: (fn: typeof intercept) => {
@@ -234,6 +247,30 @@ it("loads ZCode 4.0 Coding Plan credentials backed by the OS keychain", async ()
   expect(f.host.planProviderId).toBe(f.providerId);
   expect(f.client.request).toHaveBeenCalledOnce();
 });
+
+it("loads Coding Plan credentials backed by ZCode's managed secret file", async () => {
+  const f = fixture("zai", "env");
+  await f.host.initialize(f.client);
+  expect(f.readOsSecret).not.toHaveBeenCalled();
+  expect(f.host.planLabel).toBe("GLM Coding Plan");
+  expect(f.host.planProviderId).toBe(f.providerId);
+});
+
+it.each([
+  ["a different secret", "cannot decrypt desktop sign-in"],
+  ["a group-readable file", "readable by this user only"],
+])(
+  "rejects a managed secret that is %s without releasing credentials",
+  async (damage, message) => {
+    const f = fixture("zai", "env");
+    if (damage === "a different secret")
+      f.writeManagedSecret(randomBytes(48).toString("base64url"));
+    else chmodSync(join(f.data, "credential-secret"), 0o640);
+    await expect(f.host.initialize(f.client)).rejects.toThrow(message);
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.client.request).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["session", "provider", "model", "scope", "mode", "unscoped-retry"])(
   "denies mismatched %s without releasing credentials",

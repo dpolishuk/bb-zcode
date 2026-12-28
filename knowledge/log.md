@@ -1,5 +1,18 @@
 # Knowledge log
 
+## 2026-12-28 (Linux managed secret store)
+
+- **Added** `enc:v2:env` support to `CodingPlanHost`. ZCode keys these values
+  with `SHA-256` of a managed secret (`ZCODE_CREDENTIAL_SECRET`,
+  `ZCODE_CREDENTIAL_SECRET_FILE`, or the user-only `credential-secret` beside
+  `credentials.json`), which is where a Linux desktop lands when it has no
+  keyring to bind to - a store the PR #17 keyring lookup never reads. The
+  reader keeps the first source whose fingerprint matches the value and
+  refuses a managed file other users could read. Recorded the derivation and
+  source order in [protocol contracts](contracts/protocol-contracts.md) and
+  the Ubuntu live verification in
+  [change verification](runbooks/change-verification.md).
+
 ## 2026-12-14 (Linux Secret Service sign-in, PR #17 review)
 
 - **Added** Linux support for OS-backed desktop sign-in: `CodingPlanHost`

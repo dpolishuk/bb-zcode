@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createDecipheriv, createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -128,6 +128,75 @@ async function readOsCredentialSecret(credentialsPath: string) {
   }
 }
 
+/** First 24 hex digits of a v2 key's SHA-256, as embedded in `enc:v2:` values. */
+const keyFingerprint = (key: Buffer) =>
+  createHash("sha256").update(key).digest("hex").slice(0, 24);
+
+/** Decrypts a v1/v2 payload: `<iv>.<tag>.<data>` in base64url (AES-256-GCM). */
+function openCredential(key: Buffer, payload: string): string {
+  const [iv, tag, ciphertext] = payload
+    .split(".")
+    .map((part) => Buffer.from(part, "base64url"));
+  if (iv.length !== 12 || tag.length !== 16) throw new Error();
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([
+    decipher.update(ciphertext),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
+/**
+ * The 32-byte key of an `enc:v2:env:` value. ZCode derives it from a managed
+ * secret instead of an OS credential store: `ZCODE_CREDENTIAL_SECRET`, else
+ * `ZCODE_CREDENTIAL_SECRET_FILE`, else a user-only `credential-secret` beside
+ * credentials.json - where a desktop lands when it has no keyring to bind to.
+ * The value embeds the key fingerprint, so the first source that reproduces
+ * it is the one ZCode used.
+ */
+async function readManagedCredentialKey(
+  credentialsPath: string,
+  fingerprint: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Buffer> {
+  const managed = join(dirname(credentialsPath), "credential-secret");
+  const sources: Array<() => Promise<string | undefined>> = [
+    async () => env.ZCODE_CREDENTIAL_SECRET,
+    async () =>
+      env.ZCODE_CREDENTIAL_SECRET_FILE
+        ? readFile(env.ZCODE_CREDENTIAL_SECRET_FILE, "utf8")
+        : undefined,
+    async () => {
+      const info = await stat(managed).catch(() => undefined);
+      if (!info?.isFile()) return undefined;
+      // ZCode refuses a managed secret that other users could read.
+      if (platform() !== "win32" && (info.mode & 0o77) !== 0)
+        throw failure(
+          "cannot read the desktop sign-in: ZCode's credential-secret file must be readable by this user only.",
+        );
+      return readFile(managed, "utf8");
+    },
+  ];
+  for (const source of sources) {
+    let secret: string | undefined;
+    try {
+      secret = await source();
+    } catch (error) {
+      if (error instanceof AccountError) throw error;
+      continue;
+    }
+    if (secret === undefined) continue;
+    // The bounds ZCode accepts for a managed secret.
+    const size = Buffer.byteLength(secret, "utf8");
+    if (size < 32 || size > 4096) continue;
+    const key = createHash("sha256").update(secret).digest();
+    if (keyFingerprint(key) === fingerprint) return key;
+  }
+  throw failure(
+    "cannot decrypt desktop sign-in. Reconnect Coding Plan in ZCode.",
+  );
+}
+
 export interface AccountHost {
   initialize(client: ZCodeConnection): Promise<void>;
   authorize(raw: unknown, sessionId: string): Promise<unknown>;
@@ -248,22 +317,29 @@ export class CodingPlanHost implements AccountHost {
             await this.readOsSecret(credentialsPath),
             "base64url",
           );
-          if (
-            secret.length !== 32 ||
-            createHash("sha256").update(secret).digest("hex").slice(0, 24) !==
-              fingerprint
-          )
+          if (secret.length !== 32 || keyFingerprint(secret) !== fingerprint)
             throw new Error();
-          const [iv, tag, ciphertext] = payload
-            .split(".")
-            .map((part) => Buffer.from(part, "base64url"));
-          if (iv.length !== 12 || tag.length !== 16) throw new Error();
-          const decipher = createDecipheriv("aes-256-gcm", secret, iv);
-          decipher.setAuthTag(tag);
-          return Buffer.concat([
-            decipher.update(ciphertext),
-            decipher.final(),
-          ]).toString("utf8");
+          return openCredential(secret, payload);
+        } catch (error) {
+          if (error instanceof AccountError) throw error;
+          throw failure(
+            "cannot decrypt desktop sign-in. Reconnect Coding Plan in ZCode.",
+          );
+        }
+      }
+      if (value.startsWith("enc:v2:env:")) {
+        try {
+          const [fingerprint, payload] = value
+            .slice("enc:v2:env:".length)
+            .split(":");
+          return openCredential(
+            await readManagedCredentialKey(
+              credentialsPath,
+              fingerprint,
+              this.launch.env,
+            ),
+            payload,
+          );
         } catch (error) {
           if (error instanceof AccountError) throw error;
           throw failure(
