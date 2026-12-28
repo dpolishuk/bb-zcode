@@ -98,11 +98,13 @@ Keep these distinctions explicit in PR descriptions and validation records
   one.
 - Coding Plan sign-in through ZCode's managed secret file was verified live
   on Ubuntu 24.04 with ZCode Desktop 4.2.1 (CLI 0.18.4) and bb 0.52.0:
-  managed-secret decryption, project-token exchange, and subscription check
-  (`GLM Coding Pro`). The desktop had `secret-tool` and a session bus yet had
-  stored `enc:v2:env` values, the case the keyring path leaves unhandled. The
-  managed-secret reader has synthetic fixtures (value format, fingerprint
-  mismatch, permissive file); CI still exercises only synthetic fixtures.
+  managed-secret decryption, project-token exchange, subscription check
+  (`GLM Coding Pro`), and both quota windows (5-hour and weekly, reported
+  as `CREDIT_LIMIT`) with real reset timestamps. The desktop had
+  `secret-tool` and a session bus yet had stored `enc:v2:env` values, the
+  case the keyring path leaves unhandled. The managed-secret reader has
+  synthetic fixtures (value format, fingerprint mismatch, permissive file);
+  CI still exercises only synthetic fixtures.
 - `npm audit` and formatting are part of the release record, not proof of
   runtime behavior.
 

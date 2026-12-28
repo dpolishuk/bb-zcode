@@ -221,18 +221,30 @@ export interface UsageWindow {
 }
 
 // Upstream dashboard matching rules (docs/coding-plan-quota-remaining-api.md):
-// TOKENS_LIMIT/unit 3/number 5 is the 5-hour window, TOKENS_LIMIT/unit 6 the
-// weekly window, TIME_LIMIT/unit 5/number 1 the MCP time window. The order
-// fixes the panel display order independently of the response array.
+// unit 3/number 5 is the 5-hour window and unit 6 the weekly window, reported
+// as TOKENS_LIMIT by token-metered plans and as CREDIT_LIMIT by credit-metered
+// plans such as GLM Coding Pro; TIME_LIMIT/unit 5/number 1 is the MCP time
+// window. The order fixes the panel display order independently of the
+// response array.
 const quotaWindowRules: readonly {
   label: string;
-  type: string;
+  types: readonly string[];
   unit: number;
   number: number | null;
 }[] = [
-  { label: "5-hour window", type: "TOKENS_LIMIT", unit: 3, number: 5 },
-  { label: "Weekly window", type: "TOKENS_LIMIT", unit: 6, number: null },
-  { label: "MCP quota", type: "TIME_LIMIT", unit: 5, number: 1 },
+  {
+    label: "5-hour window",
+    types: ["TOKENS_LIMIT", "CREDIT_LIMIT"],
+    unit: 3,
+    number: 5,
+  },
+  {
+    label: "Weekly window",
+    types: ["TOKENS_LIMIT", "CREDIT_LIMIT"],
+    unit: 6,
+    number: null,
+  },
+  { label: "MCP quota", types: ["TIME_LIMIT"], unit: 5, number: 1 },
 ];
 
 const quotaNumber = (value: unknown): number | undefined =>
@@ -249,7 +261,7 @@ export function quotaWindows(limits: unknown, now: number): UsageWindow[] {
     .map((rule) => {
       const limit = rows.find(
         (row) =>
-          text(row.type) === rule.type &&
+          rule.types.includes(text(row.type)) &&
           row.unit === rule.unit &&
           (rule.number === null || row.number === rule.number) &&
           (quotaNumber(row.percentage) ?? -1) >= 0 &&

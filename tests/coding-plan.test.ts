@@ -531,9 +531,13 @@ it("coalesces simultaneous token refreshes", async () => {
   expect(f.fetcher).toHaveBeenCalledTimes(8);
 });
 
-it.each(["zai", "bigmodel"] as const)(
-  "maps %s quota windows with the short-lived project token",
-  async (family) => {
+it.each([
+  ["zai", "TOKENS_LIMIT"],
+  ["bigmodel", "TOKENS_LIMIT"],
+  ["zai", "CREDIT_LIMIT"],
+] as const)(
+  "maps %s %s quota windows with the short-lived project token",
+  async (family, type) => {
     const f = fixture(family);
     f.intercept((path) => {
       if (!path.endsWith("quota/limit")) return undefined;
@@ -543,22 +547,22 @@ it.each(["zai", "bigmodel"] as const)(
           level: "pro",
           limits: [
             {
-              type: "TOKENS_LIMIT",
+              type,
               unit: 3,
               number: 5,
               percentage: 41.5,
               nextResetTime: 1_800_000_000_000 + 3_600_000,
             },
             {
-              type: "TOKENS_LIMIT",
+              type,
               unit: 6,
               percentage: 12,
               nextResetTime: 1_800_000_000_000 + 86_400_000,
             },
             { type: "TIME_LIMIT", unit: 5, number: 1, percentage: 7 },
-            { type: "TOKENS_LIMIT", unit: 9, percentage: 50 },
-            { type: "TOKENS_LIMIT", unit: 6, percentage: 120 },
-            { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 99 },
+            { type, unit: 9, percentage: 50 },
+            { type, unit: 6, percentage: 120 },
+            { type, unit: 3, number: 5, percentage: 99 },
           ],
         },
       };

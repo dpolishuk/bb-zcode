@@ -1,6 +1,6 @@
 # Knowledge log
 
-## 2026-12-28 (Linux managed secret store)
+## 2026-12-28 (Linux managed secret store, credit-plan quota windows)
 
 - **Added** `enc:v2:env` support to `CodingPlanHost`. ZCode keys these values
   with `SHA-256` of a managed secret (`ZCODE_CREDENTIAL_SECRET`,
@@ -12,6 +12,15 @@
   source order in [protocol contracts](contracts/protocol-contracts.md) and
   the Ubuntu live verification in
   [change verification](runbooks/change-verification.md).
+- **Fixed** quota windows missing on credit-metered plans. GLM Coding Pro
+  (`level: "pro"`) reports its 5-hour and weekly limits as `CREDIT_LIMIT`
+  rows; the mapping accepted only `TOKENS_LIMIT`, so `provider/usage`
+  returned a plan label without windows. Both types now match the same
+  unit/number identity. Updated the window table in
+  [quota usage protocol](contracts/quota-usage-protocol.md).
+- **Verified** live on Ubuntu 24.04 with ZCode Desktop 4.2.1 (CLI 0.18.4)
+  and bb 0.52.0 against GLM Coding Pro: managed-secret sign-in, project
+  token, and both windows (5-hour and weekly) with real reset timestamps.
 
 ## 2026-12-14 (Linux Secret Service sign-in, PR #17 review)
 
