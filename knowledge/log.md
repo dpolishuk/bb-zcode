@@ -1,12 +1,14 @@
 # Knowledge log
 
-## 2026-11-23 (context-budget variants opt-out)
+## 2026-12-22 (context-budget variants opt-out)
 
 - **Added** `contextBudgetVariantsEnabled` plugin setting (default true).
   Turning it off removes plugin-generated context-budget variants (for example
-  `GLM-5.3 (256K)`) from `model/list`; saved variant selections keep resolving
-  and reporting their budget. Updated the protocol contract and configuration
-  docs.
+  `GLM-5.3 (256K)`) from `model/list`; saved variant selections keep resolving,
+  and their reported window stays capped by the saved budget while the base
+  model's native window is known. The setting is omitted from the native
+  `session/requestRuntimePreferences` reply. Updated the protocol contract and
+  configuration docs.
 
 ## 2026-11-23 (Desktop 4.0 runtime model catalog)
 

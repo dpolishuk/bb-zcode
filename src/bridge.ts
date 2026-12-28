@@ -1192,8 +1192,15 @@ export function createBridge(
       nativeSessionId?: string;
     },
   ): Promise<unknown> {
-    if (method === "session/requestRuntimePreferences")
-      return context?.preferences ?? RUNTIME_PREFERENCES;
+    if (method === "session/requestRuntimePreferences") {
+      // contextBudgetVariantsEnabled only filters bb's model picker; the
+      // native CLI never reads it, so keep it out of the native reply.
+      const {
+        contextBudgetVariantsEnabled: _pickerOnly,
+        ...nativePreferences
+      } = context?.preferences ?? RUNTIME_PREFERENCES;
+      return nativePreferences;
+    }
     if (method.startsWith("appControl/"))
       return appControl(session, method, raw, context);
     if (method === "subagents/readRuntimeConfig") {

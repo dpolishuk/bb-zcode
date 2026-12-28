@@ -169,7 +169,11 @@ prefix>/zcode-builtin.json` over the app-bundled JSON when it exists. This
   smaller than the native window and reuse the base model's reasoning
   choices. The `contextBudgetVariantsEnabled` setting (default true) hides
   variants from `model/list` when off; saved variant selections remain
-  resolvable and keep their reporting budget. A saved variant remains
+  resolvable, and their reported window stays capped by the saved budget
+  while the base model's native window is known (missing base metadata falls
+  back to the projection window, and a smaller known native window caps the
+  report). The setting is a bb picker preference only and is omitted from the
+  native `session/requestRuntimePreferences` reply. A saved variant remains
   resolvable if window metadata shrinks or is missing, and never enlarges a
   known native window. The budget caps bb's
   meter and usage fields; it does not constrain native inference or

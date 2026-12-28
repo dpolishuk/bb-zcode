@@ -899,6 +899,26 @@ it("hides context-budget variants from model/list when disabled", async () => {
   expect(models[0]).toMatchObject({ id: "test/model", displayName: "Model" });
 });
 
+it("keeps the context-budget picker preference out of the native runtime preferences", async () => {
+  const h = harness();
+  h.snapshot.settings.model.available[0].contextWindow = 1000000;
+  const providerOptions = {
+    ...options.providerOptions,
+    contextBudgetVariantsEnabled: false,
+  };
+  await h.start({ options: { ...options, providerOptions } });
+  const preferences = record(
+    await h.reverse("session/requestRuntimePreferences", {
+      sessionId: "native-session",
+    }),
+  );
+  expect(preferences).not.toHaveProperty("contextBudgetVariantsEnabled");
+  expect(preferences).toMatchObject({ memoryEnabled: false });
+  const reply = await h.rpc("model/list", { cwd: h.cwd, providerOptions });
+  const models = record(reply.result).models as Record<string, unknown>[];
+  expect(models.map((model) => model.id)).toEqual(["test/model"]);
+});
+
 it("keeps resolving a saved context-budget variant when listing is disabled", async () => {
   const h = harness();
   h.snapshot.settings.model.available[0].contextWindow = 1000000;

@@ -154,7 +154,10 @@ Models with a larger native window also list context-budget variants such as
 `GLM-5.3 (256K)` next to `GLM-5.3 (1M)`. A variant runs the base model but caps
 the window reported to bb. Disable `contextBudgetVariantsEnabled` to remove
 these variants from the model picker; a variant selected before disabling
-keeps resolving and reporting its budget until another model is chosen.
+keeps resolving until another model is chosen. Its reported window stays
+capped by the saved budget while the base model's native window is known; if
+that metadata is missing, reporting falls back to the projection window, and a
+smaller known native window caps the report as well.
 
 The fallback **ZCode models unavailable** entry appears while the catalog is
 unavailable. It does not prove that a provider is authenticated. Likewise,

@@ -4,8 +4,9 @@
 
 - Add the `contextBudgetVariantsEnabled` setting (default on) to remove the
   plugin-generated context-budget model variants (for example `GLM-5.3 (256K)`)
-  from the bb model picker. A variant already selected keeps resolving and
-  reporting its budget until another model is chosen.
+  from the bb model picker. A variant already selected keeps resolving until
+  another model is chosen; its reported window stays capped by the saved
+  budget while the base model's native window is known.
 
 ## 0.17.1 — 2026-11-23
 
