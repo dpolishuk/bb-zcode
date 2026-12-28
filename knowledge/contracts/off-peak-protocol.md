@@ -129,6 +129,14 @@ interrupted `running` rows as queued continuations.
   settle-hook outcome reporting) plus the `modelExecution` block above;
   continuation loop for 3102.
 - `/zcode-offpeak` list + cancel command.
+- Account binding: a task stores `accountBinding`, a non-secret hash of the
+  sign-in family and the saved `oauth:<family>:user_info` of the account that
+  created it (no tokens). Status polling, ticket settlement and ticket
+  replacement skip a bound task while the current sign-in has a different
+  id or cannot be identified; dispatch fails such a task permanently
+  instead of sending its prompt with the other account's credentials.
+  Tasks stored without a binding, or logins without a saved identity, keep
+  the previous behavior.
 - Out of scope v1: standalone `init` tasks (ours are always session-bound),
   pause/continue, BigModel Team identity headers, client/configs
   gray-release check, native mock gateway (tests inject a fake client).

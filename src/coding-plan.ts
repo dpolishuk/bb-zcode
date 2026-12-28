@@ -38,6 +38,8 @@ type Login = {
   token: string;
   fingerprint: string;
   zcodeJwt?: string;
+  /** Saved oauth:<family>:user_info, the stable account identity. */
+  identity: string;
 };
 type Material = { token: string; apiKeyId: string; expires: number };
 
@@ -413,6 +415,7 @@ export class CodingPlanHost implements AccountHost {
       token,
       fingerprint: hash(JSON.stringify([family, token, identity, zcodeJwt])),
       zcodeJwt: zcodeJwt || undefined,
+      identity,
     };
   }
 
@@ -432,15 +435,27 @@ export class CodingPlanHost implements AccountHost {
    * which readLogin already enforces.
    */
   async offPeakCredentials(): Promise<
-    | { jwt: string; codingPlanApiKey: string; family: "zai" | "bigmodel" }
+    | {
+        jwt: string;
+        codingPlanApiKey: string;
+        family: "zai" | "bigmodel";
+        /** Non-secret account id; absent when the login saved no identity. */
+        accountId?: string;
+      }
     | undefined
   > {
     const login = (await this.readLogin()) ?? this.login;
     if (!login?.zcodeJwt || !login.token) return undefined;
+    // Hash of the family and saved identity only: stable across token
+    // refreshes, different for another account, and reveals no secret.
+    const accountId = login.identity.trim()
+      ? hash(JSON.stringify(["offpeak-account", login.family, login.identity]))
+      : undefined;
     return {
       jwt: login.zcodeJwt,
       codingPlanApiKey: login.token,
       family: login.family,
+      ...(accountId ? { accountId } : {}),
     };
   }
 

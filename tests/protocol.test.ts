@@ -376,6 +376,24 @@ it("still uses the runtime cache of the known desktop version when it exists", (
   expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
 });
 
+it("leaves the version unset for an explicit catalog even when a cache exists", () => {
+  const f = runtimeCacheFixture("bb-zcode-explicit-catalog-", ["4.0.0"]);
+  const explicit = join(f.root, "explicit", "zcode-builtin.json");
+  mkdirSync(join(explicit, ".."), { recursive: true });
+  writeFileSync(explicit, "{}");
+  const launch = resolveLaunch(
+    { executable: f.executable },
+    {
+      HOME: f.root,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: explicit,
+      ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai",
+    },
+  );
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(explicit);
+  // The plist beside the explicit catalog supplies the version instead.
+  expect(launch.env.ZCODE_APP_VERSION).toBeUndefined();
+});
+
 it("prefers a release cache over the matching prerelease cache", () => {
   const f = runtimeCacheFixture("bb-zcode-prerelease-", [
     "4.1.2-beta.1",

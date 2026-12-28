@@ -1,5 +1,20 @@
 # Knowledge log
 
+## 2026-12-28 (PR #19 review: catalog version, off-peak account binding)
+
+- **Fixed** `resolveLaunch()` filling `ZCODE_APP_VERSION` from the runtime
+  cache when `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` was already set. The version
+  is now filled only when the launch picks the catalog, so an explicit
+  catalog keeps the version from the plist beside it.
+- **Added** account binding for idle-time tasks: creation stores a
+  non-secret `accountBinding` hash, and polling, settlement, ticket
+  replacement and dispatch refuse to act on a bound task under a different
+  Desktop account. See [off-peak protocol](contracts/off-peak-protocol.md).
+- **Clarified** the GLM Coding Pro quota observation in
+  [quota usage protocol](contracts/quota-usage-protocol.md): the
+  `usageWindows()` result is confirmed, while raw-response details
+  (`level`, `CREDIT_LIMIT` rows, no MCP row) are marked unverified.
+
 ## 2026-12-28 (Linux managed secret store, credit-plan quota windows)
 
 - **Added** `enc:v2:env` support to `CodingPlanHost`. ZCode keys these values

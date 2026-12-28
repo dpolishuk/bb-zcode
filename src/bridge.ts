@@ -477,7 +477,12 @@ export function createBridge(
   let offPeakAccount: { close(): void } | undefined;
   let offPeakCredentials:
     | (() => Promise<
-        | { jwt: string; codingPlanApiKey: string; family: "zai" | "bigmodel" }
+        | {
+            jwt: string;
+            codingPlanApiKey: string;
+            family: "zai" | "bigmodel";
+            accountId?: string;
+          }
         | undefined
       >)
     | undefined;
@@ -1457,7 +1462,12 @@ export function createBridge(
       config.accountFactory?.(launch) ?? new CodingPlanHost(launch);
     const host = account as {
       offPeakCredentials?(): Promise<
-        | { jwt: string; codingPlanApiKey: string; family: "zai" | "bigmodel" }
+        | {
+            jwt: string;
+            codingPlanApiKey: string;
+            family: "zai" | "bigmodel";
+            accountId?: string;
+          }
         | undefined
       >;
       close(): void;
@@ -1466,6 +1476,8 @@ export function createBridge(
     offPeakAccount = host;
     offPeakCredentials = () => host.offPeakCredentials!();
     offpeak = createOffPeakService({
+      resolveAccountBinding: async () =>
+        (await host.offPeakCredentials!())?.accountId,
       client: config.offPeakClientFactory
         ? config.offPeakClientFactory()
         : createOffPeakServerClient({
@@ -1788,6 +1800,21 @@ export function createBridge(
           id,
           "failed",
           "off-peak requires a desktop sign-in with an individual Coding Plan",
+          { permanent: true },
+        )
+        .catch(() => undefined);
+      offPeakDispatching.delete(id);
+      return;
+    }
+    // The task runs under the account that authorized it. If Desktop switched
+    // to another account (or the current account cannot be identified), do
+    // not submit the stored prompt with these credentials.
+    if (task.accountBinding && credentials.accountId !== task.accountBinding) {
+      await offpeak
+        .completeRun(
+          id,
+          "failed",
+          "the desktop sign-in changed to a different account than the one that created this idle-time task; recreate the task",
           { permanent: true },
         )
         .catch(() => undefined);

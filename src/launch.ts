@@ -211,13 +211,16 @@ export function resolveLaunch(
       dirname(executable),
       "../config/provider/zcode-builtin.json",
     );
-    const runtime = runtimeCatalog(childEnv, executable);
-    const version = runtime?.version ?? desktopVersion(childEnv, executable);
     if (!childEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
+      // An explicit catalog keeps its own installation's version: the cache
+      // may belong to another install, so only fill the version here and let
+      // the plist beside the explicit catalog supply it otherwise.
+      const runtime = runtimeCatalog(childEnv, executable);
+      const version = runtime?.version ?? desktopVersion(childEnv, executable);
       childEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE =
         runtime?.path ?? (existsSync(config) ? config : undefined);
+      if (version) childEnv.ZCODE_APP_VERSION ||= version;
     }
-    if (version) childEnv.ZCODE_APP_VERSION ||= version;
   }
   if (
     process.platform === "darwin" &&

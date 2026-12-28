@@ -35,9 +35,16 @@ Researched 2026-11-09 against upstream sync `a60ba6a` (CLI 0.17.1) and
 implemented the same day. The zai family was exercised live through
 `CodingPlanHost.usageWindows()` (GLM Coding Max: 5-hour/weekly/MCP windows
 with real reset timestamps); the bigmodel family has fixture coverage only.
-On 2026-12-28 the same call was exercised live against GLM Coding Pro
-(`level: "pro"`, credit-metered): 5-hour and weekly windows with real reset
-timestamps, reported as `CREDIT_LIMIT` rows and without an MCP time row.
+On 2026-12-28 the same call was exercised live against GLM Coding Pro on
+Linux. What `usageWindows()` returned is confirmed: a 5-hour window and a
+weekly window, each with a used percentage and a real reset timestamp, and no
+MCP quota window. `usageWindows()` returns only labels, percentages and reset
+times, so it cannot show the response's `level` or row types. That the plan
+reported `level: "pro"` and `CREDIT_LIMIT` rows, and that its response had no
+MCP time row, is the PR author's observation of the raw response; no
+sanitized raw response is recorded here, so treat those raw-response details
+as unverified. The `CREDIT_LIMIT` mapping itself is covered by fixtures in
+`tests/coding-plan.test.ts`.
 
 ## Quota endpoint
 

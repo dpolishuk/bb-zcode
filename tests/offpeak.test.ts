@@ -384,6 +384,7 @@ function offPeakHarness(
   completedResponse = "done",
   credentialsMode: "ok" | "throw" = "ok",
   attachBackgroundJob = false,
+  account?: { id: string | undefined },
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "bb-zcode-offpeak-bridge-"));
   const messages: Record<string, unknown>[] = [];
@@ -402,6 +403,7 @@ function offPeakHarness(
         jwt: "bridge-jwt",
         codingPlanApiKey: "bridge-key",
         family: "zai" as const,
+        ...(account ? { accountId: account.id } : {}),
       };
     },
   };
@@ -1543,4 +1545,123 @@ it("a cancel landing between the terminal pre-check and the mutation stays won",
   expect(task?.status).toBe("cancelled");
   expect(task?.serverTicketId).toBe("ticket-1"); // no retake fired
   expect(client.taken).toHaveLength(1);
+});
+
+// ---- Review round (2026-12-28): bind idle-time tasks to their account.
+
+it("does not replace a bound task's ticket under a different account", async () => {
+  let account: string | undefined = "account-a";
+  const client = fakeClient({
+    states: ["queued", "ready"],
+    batchResult: async (ticketIds) => ({
+      tickets: ticketIds.map((ticketId) => ({
+        ticketId,
+        state: ticketId === "ticket-1" ? "expired" : "ready",
+      })),
+    }),
+  });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    resolveAccountBinding: async () => account,
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  ) as unknown as { task: { offPeakTaskId: string } };
+  const id = created.task.offPeakTaskId;
+  expect((await s.find(id))?.accountBinding).toBe("account-a");
+  // Desktop switched to account B: the expired ticket is not re-taken.
+  account = "account-b";
+  await s.syncCycle();
+  expect(client.taken).toEqual([id]);
+  expect((await s.find(id))?.serverTicketId).toBe("ticket-1");
+  // An unreadable sign-in is not treated as the authorizing account either.
+  account = undefined;
+  await s.syncCycle();
+  expect(client.taken).toEqual([id]);
+  // Back on account A the replacement proceeds as before.
+  account = "account-a";
+  await s.syncCycle();
+  expect(client.taken).toEqual([id, id]);
+  expect((await s.find(id))?.serverTicketId).toBe("ticket-2");
+});
+
+it("does not dispatch a bound idle-time task under a different account", async () => {
+  process.env.BB_BRIDGE_DIR = dir;
+  const seed = createOffPeakService({
+    storeDir: dir,
+    client: fakeClient({ states: ["ready"] }),
+    resolveAccountBinding: async () => "account-a",
+  });
+  const created = record(
+    await seed.handle(
+      "offPeak/create",
+      { title: "Nightly", prompt: "Do the nightly work", model: "glm-4.7" },
+      { threadId: "thread", providerThreadId: "native-1", cwd: "/workspace" },
+    ),
+  );
+  expect(created.ok).toBe(true);
+  const readStore = () =>
+    JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8")) as {
+      tasks: Array<Record<string, unknown>>;
+    };
+  expect(readStore().tasks[0].accountBinding).toBe("account-a");
+  expect(readStore().tasks[0].schedulable).toBe(true);
+
+  // The bridge starts while Desktop is signed in to account B.
+  const harness = offPeakHarness(dir, "done", "ok", false, {
+    id: "account-b",
+  });
+  const { bridge, calls, cwd, until, rpc } = harness;
+  await rpc("thread/start", {
+    threadId: "thread",
+    cwd,
+    options: offPeakOptions,
+    instructionMode: "replace",
+  });
+  await until(() => readStore().tasks[0]?.status === "failed");
+  expect(String(readStore().tasks[0].failureReason)).toContain(
+    "different account",
+  );
+  expect(
+    calls.some((c) => c.method === "session/send" && c.params.offPeakTaskId),
+  ).toBe(false);
+  // No replacement ticket was taken under B either.
+  expect(harness.client.taken).toEqual([]);
+  await bridge.close();
+});
+
+it("dispatches a bound idle-time task while its own account stays signed in", async () => {
+  process.env.BB_BRIDGE_DIR = dir;
+  const seed = createOffPeakService({
+    storeDir: dir,
+    client: fakeClient({ states: ["ready"] }),
+    resolveAccountBinding: async () => "account-a",
+  });
+  await seed.handle(
+    "offPeak/create",
+    { title: "Nightly", prompt: "Do the nightly work", model: "glm-4.7" },
+    { threadId: "thread", providerThreadId: "native-1", cwd: "/workspace" },
+  );
+  const harness = offPeakHarness(dir, "done", "ok", false, {
+    id: "account-a",
+  });
+  const { bridge, calls, cwd, until, rpc } = harness;
+  await rpc("thread/start", {
+    threadId: "thread",
+    cwd,
+    options: offPeakOptions,
+    instructionMode: "replace",
+  });
+  await until(() =>
+    calls.some(
+      (c) =>
+        c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+    ),
+  );
+  await bridge.close();
 });
