@@ -37,6 +37,29 @@ function stableAccountIdentity(identity: string): string {
   return identity.trim();
 }
 
+/** Stable user id claim inside a JWT payload, if the token carries one. */
+function jwtAccountIdentity(jwt: string): string | undefined {
+  const payload = jwt.split(".")[1];
+  if (!payload) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return undefined;
+    const claims = parsed as Record<string, unknown>;
+    for (const key of ["sub", "user_id", "userId", "uid", "id"]) {
+      const value = claims[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+      if (typeof value === "number" && Number.isFinite(value))
+        return String(value);
+    }
+  } catch {
+    /* not a JWT payload */
+  }
+  return undefined;
+}
+
 const origins = { zai: "https://api.z.ai", bigmodel: "https://bigmodel.cn" };
 const accessSchema = z.object({
   type: z.literal("zhipu-account"),
@@ -472,7 +495,7 @@ export class CodingPlanHost implements AccountHost {
         jwt: string;
         codingPlanApiKey: string;
         family: "zai" | "bigmodel";
-        /** Non-secret account id; absent when the login saved no identity. */
+        /** Non-secret account id derived from the signed-in account. */
         accountId?: string;
       }
     | undefined
@@ -482,15 +505,15 @@ export class CodingPlanHost implements AccountHost {
     // Hash of the family and the stable account id only: stable across token
     // refreshes and profile edits, different for another account, and
     // reveals no secret.
-    const accountId = login.identity.trim()
-      ? hash(
-          JSON.stringify([
-            "offpeak-account",
-            login.family,
-            stableAccountIdentity(login.identity),
-          ]),
-        )
-      : undefined;
+    // A supported sign-in without saved user_info still binds: use the JWT's
+    // stable user id, or the plan key when the JWT has no id claim. Only the
+    // hash is stored, never the token or key.
+    const identity = login.identity.trim()
+      ? stableAccountIdentity(login.identity)
+      : (jwtAccountIdentity(login.zcodeJwt) ?? login.token);
+    const accountId = hash(
+      JSON.stringify(["offpeak-account", login.family, identity]),
+    );
     return {
       jwt: login.zcodeJwt,
       codingPlanApiKey: login.token,

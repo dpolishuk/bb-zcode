@@ -130,16 +130,20 @@ interrupted `running` rows as queued continuations.
   continuation loop for 3102.
 - `/zcode-offpeak` list + cancel command.
 - Account binding: a task stores `accountBinding`, a non-secret hash of the
-  sign-in family and the stable account id inside the saved
-  `oauth:<family>:user_info` of the account that created it (no tokens), so a
-  profile edit that keeps the same id does not change the binding, taken from
-  the same credential read that
-  authorized the task's ticket. Status polling, ticket settlement and ticket
-  replacement skip a bound task while the current sign-in has a different
-  id or cannot be identified; dispatch fails such a task permanently
-  instead of sending its prompt with the other account's credentials.
-  Tasks stored without a binding, or logins without a saved identity, keep
-  the previous behavior.
+  sign-in family and the stable account id of the account that created it
+  (no tokens), taken from the same credential read that authorized the
+  task's ticket. The id comes from the saved `oauth:<family>:user_info`
+  when present, so a profile edit that keeps the same id does not change
+  the binding. When that profile is missing, the id comes from the JWT
+  payload (`sub`, `user_id`, `userId`, `uid`, or `id`), or from the
+  plan key when the JWT has no id claim. Status polling, ticket settlement
+  and ticket replacement skip a bound task while the current sign-in has a
+  different id or cannot be identified. Status and settlement also pass the
+  stored binding into the credential read that sends the request, and
+  tickets are grouped by binding so one request cannot mix accounts.
+  Dispatch does not send a bound task under another account and does not
+  fail it: the task stays queued and dispatches after the creating account
+  signs back in. Tasks stored without a binding keep the previous behavior.
 - Out of scope v1: standalone `init` tasks (ours are always session-bound),
   pause/continue, BigModel Team identity headers, client/configs
   gray-release check, native mock gateway (tests inject a fake client).

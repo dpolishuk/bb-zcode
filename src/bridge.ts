@@ -393,7 +393,10 @@ async function manageOffPeakTasks(
   command: string,
   argument: string,
 ) {
-  if (command === "zcode-offpeak") return service.describe(cwd);
+  if (command === "zcode-offpeak") {
+    await service.ready();
+    return service.describe(cwd);
+  }
   const id = argument.trim();
   if (!id)
     throw new ProtocolError("Usage: /zcode-offpeak-cancel <task-id>", -32000);
@@ -1808,16 +1811,10 @@ export function createBridge(
     }
     // The task runs under the account that authorized it. If Desktop switched
     // to another account (or the current account cannot be identified), do
-    // not submit the stored prompt with these credentials.
+    // not submit the stored prompt with these credentials. Leave the task
+    // queued so it can dispatch after the creating account signs back in.
     if (task.accountBinding && credentials.accountId !== task.accountBinding) {
-      await offpeak
-        .completeRun(
-          id,
-          "failed",
-          "the desktop sign-in changed to a different account than the one that created this idle-time task; recreate the task",
-          { permanent: true },
-        )
-        .catch(() => undefined);
+      offpeak.retryRun(id);
       offPeakDispatching.delete(id);
       return;
     }

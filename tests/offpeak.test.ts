@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   createOffPeakServerClient,
   createOffPeakService,
+  OffPeakAccountChangedError,
   OffPeakServerError,
   type OffPeakServerClient,
 } from "../src/offpeak.js";
@@ -57,7 +58,10 @@ function fakeClient(options?: {
         ...(accountId ? { accountId } : {}),
       };
     },
-    async batchStatus(ticketIds: string[]) {
+    async batchStatus(ticketIds: string[], expectedAccountId?: string) {
+      const accountId = options?.account?.();
+      if (expectedAccountId && accountId !== expectedAccountId)
+        throw new OffPeakAccountChangedError();
       statuses.push(ticketIds);
       if (options?.batchResult) {
         const result = await options.batchResult(ticketIds);
@@ -71,7 +75,10 @@ function fakeClient(options?: {
         })),
       };
     },
-    async settle(ticketId: string) {
+    async settle(ticketId: string, expectedAccountId?: string) {
+      const accountId = options?.account?.();
+      if (expectedAccountId && accountId !== expectedAccountId)
+        throw new OffPeakAccountChangedError();
       settled.push(ticketId);
     },
   };
@@ -1597,7 +1604,7 @@ it("does not replace a bound task's ticket under a different account", async () 
   expect((await s.find(id))?.serverTicketId).toBe("ticket-2");
 });
 
-it("does not dispatch a bound idle-time task under a different account", async () => {
+it("waits to dispatch a ready bound task until its creating account returns", async () => {
   process.env.BB_BRIDGE_DIR = dir;
   const seed = createOffPeakService({
     storeDir: dir,
@@ -1620,9 +1627,8 @@ it("does not dispatch a bound idle-time task under a different account", async (
   expect(readStore().tasks[0].schedulable).toBe(true);
 
   // The bridge starts while Desktop is signed in to account B.
-  const harness = offPeakHarness(dir, "done", "ok", false, {
-    id: "account-b",
-  });
+  const signedIn = { id: "account-b" as string | undefined };
+  const harness = offPeakHarness(dir, "done", "ok", false, signedIn);
   const { bridge, calls, cwd, until, rpc } = harness;
   await rpc("thread/start", {
     threadId: "thread",
@@ -1630,15 +1636,23 @@ it("does not dispatch a bound idle-time task under a different account", async (
     options: offPeakOptions,
     instructionMode: "replace",
   });
-  await until(() => readStore().tasks[0]?.status === "failed");
-  expect(String(readStore().tasks[0].failureReason)).toContain(
-    "different account",
-  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(readStore().tasks[0]?.status).toBe("queued");
+  expect(readStore().tasks[0]?.schedulable).toBe(true);
   expect(
     calls.some((c) => c.method === "session/send" && c.params.offPeakTaskId),
   ).toBe(false);
   // No replacement ticket was taken under B either.
   expect(harness.client.taken).toEqual([]);
+  // Signing back in to the creating account dispatches the waiting task.
+  signedIn.id = "account-a";
+  await until(() =>
+    calls.some(
+      (c) =>
+        c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+    ),
+  );
+  expect(readStore().tasks[0]?.status).not.toBe("failed");
   await bridge.close();
 });
 
@@ -1797,4 +1811,50 @@ it("reads the current account once per sync pass for several bound tasks", async
   reads = 0;
   await s.syncCycle();
   expect(reads).toBe(1);
+});
+
+it("does not poll or settle a bound task after the account changes before the request", async () => {
+  let snapshot: string | undefined = "account-a";
+  let requestAccount: string | undefined = "account-a";
+  const client = fakeClient({
+    states: ["queued"],
+    account: () => requestAccount,
+  });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    resolveAccountBinding: async () => snapshot,
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  ) as unknown as { task: { offPeakTaskId: string } };
+  const id = created.task.offPeakTaskId;
+  expect((await s.find(id))?.accountBinding).toBe("account-a");
+
+  // The pass snapshot still sees A, but the status request reads B.
+  requestAccount = "account-b";
+  await s.syncCycle();
+  expect(client.statuses).toEqual([]);
+  expect((await s.find(id))?.serverTicketId).toBe("ticket-1");
+  expect((await s.find(id))?.nextPollAt).toBeUndefined();
+
+  requestAccount = "account-a";
+  await s.syncCycle();
+  expect(client.statuses).toEqual([["ticket-1"]]);
+
+  await s.cancel(id, context.cwd);
+  expect((await s.find(id))?.status).toBe("cancelled");
+  requestAccount = "account-b";
+  await s.syncCycle();
+  expect(client.settled).toEqual([]);
+  expect((await s.find(id))?.settled).not.toBe(true);
+
+  requestAccount = "account-a";
+  await s.syncCycle();
+  expect(client.settled).toEqual(["ticket-1"]);
+  expect((await s.find(id))?.settled).toBe(true);
 });

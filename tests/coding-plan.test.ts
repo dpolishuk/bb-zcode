@@ -206,6 +206,7 @@ function fixture(
     advance: () => {
       now += 3600_000;
     },
+    now: () => now,
   };
 }
 
@@ -264,6 +265,8 @@ it.each([
 ])(
   "rejects a managed secret that is %s without releasing credentials",
   async (damage, message) => {
+    if (damage === "a group-readable file" && process.platform === "win32")
+      return;
     const f = fixture("zai", "env");
     if (damage === "a different secret")
       f.writeManagedSecret(randomBytes(48).toString("base64url"));
@@ -292,7 +295,11 @@ it("keeps the off-peak account binding when only the saved profile changes", asy
           ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
         },
       },
-      { fetch: f.fetcher as typeof fetch, readOsSecret: f.readOsSecret },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
     );
     hosts.push(host);
     await host.initialize(f.client);
@@ -306,9 +313,54 @@ it("keeps the off-peak account binding when only the saved profile changes", asy
   expect(await bind({ id: "another-user", name: "Before" })).not.toBe(original);
 });
 
+it("binds off-peak credentials when the sign-in saved no user_info", async () => {
+  const f = fixture("zai");
+  delete f.credentials["oauth:zai:user_info"];
+  const jwt = (sub: string) =>
+    "header." +
+    Buffer.from(JSON.stringify({ sub })).toString("base64url") +
+    ".sig";
+  const bind = async (token: string, planKey = "private-login-canary") => {
+    f.credentials.zcodejwttoken = token;
+    f.credentials["oauth:zai:access_token"] = planKey;
+    f.save();
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET: "test-secret",
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
+    );
+    hosts.push(host);
+    const credentials = await host.offPeakCredentials();
+    expect(credentials?.accountId).toMatch(/^[0-9a-f]{64}$/);
+    expect(credentials?.accountId).not.toContain(planKey);
+    expect(credentials?.accountId).not.toBe(token);
+    return credentials?.accountId;
+  };
+  const first = await bind(jwt("user-a"));
+  expect(await bind(jwt("user-a"))).toBe(first);
+  expect(await bind(jwt("user-b"))).not.toBe(first);
+  const byKey = await bind("not-a-jwt", "plan-key-a");
+  expect(await bind("not-a-jwt", "plan-key-a")).toBe(byKey);
+  expect(await bind("not-a-jwt", "plan-key-b")).not.toBe(byKey);
+  expect(byKey).not.toBe(first);
+});
+
 it.each([0o600, 0o644, 0o640])(
   "applies the user-only rule to a ZCODE_CREDENTIAL_SECRET_FILE with mode %s",
   async (mode) => {
+    if (mode !== 0o600 && process.platform === "win32") return;
     const f = fixture("zai", "env");
     const file = join(f.root, "explicit-secret");
     writeFileSync(file, f.managedSecret, { mode: 0o600 });
@@ -324,7 +376,11 @@ it.each([0o600, 0o644, 0o640])(
           ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
         },
       },
-      { fetch: f.fetcher as typeof fetch, readOsSecret: f.readOsSecret },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
     );
     hosts.push(host);
     if (mode === 0o600) {

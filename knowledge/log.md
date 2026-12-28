@@ -1,5 +1,20 @@
 # Knowledge log
 
+## 2026-12-28 (PR #19 review round 4)
+
+- **Fixed** off-peak binding for a supported sign-in that saved no
+  `user_info`: the account id now falls back to a stable JWT user claim,
+  or to the plan key when the JWT has none. Only the hash is stored.
+- **Fixed** status polling and ticket settlement so the stored binding is
+  checked in the same credential read that sends the request. Bound tasks
+  are grouped by account before a status batch.
+- **Changed** dispatch of a ready bound task during a temporary account
+  switch: the task stays queued instead of failing permanently, and it
+  dispatches after the creating account returns.
+- **Fixed** tests that depended on the wall clock or on POSIX permission
+  bits and path separators, so they keep passing after the fixture token
+  expiry and on Windows.
+
 ## 2026-12-28 (PR #19 review round 3)
 
 - **Fixed** off-peak account binding hashing the whole saved

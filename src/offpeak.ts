@@ -162,7 +162,10 @@ export interface OffPeakServerClient {
     registeredAt: number;
     accountId?: string;
   }>;
-  batchStatus(ticketIds: string[]): Promise<{
+  batchStatus(
+    ticketIds: string[],
+    expectedAccountId?: string,
+  ): Promise<{
     nextPollAfterMs?: number;
     tickets: Array<{
       ticketId: string;
@@ -171,7 +174,7 @@ export interface OffPeakServerClient {
       activeDeadline?: number;
     }>;
   }>;
-  settle(ticketId: string): Promise<void>;
+  settle(ticketId: string, expectedAccountId?: string): Promise<void>;
 }
 
 export interface OffPeakCredentials {
@@ -301,10 +304,16 @@ export function createOffPeakServerClient(deps: {
         ...(response.accountId ? { accountId: response.accountId } : {}),
       };
     },
-    async batchStatus(ticketIds) {
+    async batchStatus(ticketIds, expectedAccountId) {
       const body = record(
-        (await request("POST", "/ticket/status", { ticket_ids: ticketIds }))
-          .body,
+        (
+          await request(
+            "POST",
+            "/ticket/status",
+            { ticket_ids: ticketIds },
+            expectedAccountId,
+          )
+        ).body,
       );
       const tickets = Array.isArray(body.tickets)
         ? body.tickets.map(record)
@@ -325,8 +334,13 @@ export function createOffPeakServerClient(deps: {
         })),
       };
     },
-    async settle(ticketId) {
-      await request("POST", `/ticket/${encodeURIComponent(ticketId)}/settle`);
+    async settle(ticketId, expectedAccountId) {
+      await request(
+        "POST",
+        `/ticket/${encodeURIComponent(ticketId)}/settle`,
+        undefined,
+        expectedAccountId,
+      );
     },
   };
 }
@@ -654,7 +668,14 @@ export function createOffPeakService(options: {
         settleOutbox.push(t);
     await Promise.allSettled(
       settleOutbox.map(async (task) => {
-        await client.settle(task.serverTicketId!);
+        try {
+          await client.settle(task.serverTicketId!, task.accountBinding);
+        } catch (failure) {
+          // The account changed between the pass check and the credential
+          // read. Leave settlement unrecorded so a later pass can retry.
+          if (failure instanceof OffPeakAccountChangedError) return;
+          throw failure;
+        }
         await mutate(task.offPeakTaskId, (t) => ({ ...t, settled: true }));
       }),
     );
@@ -672,24 +693,40 @@ export function createOffPeakService(options: {
     // The gateway caps ticket_ids at 100 per batch request; poll in chunks
     // and apply each response only to its own chunk - a response's ticket
     // map covers just the ids that were asked for.
-    for (let i = 0; i < due.length; i += 100) {
-      const chunk = due.slice(i, i + 100);
-      try {
-        const result = await client.batchStatus(
-          chunk.map((t) => t.serverTicketId!),
-        );
-        await applyTicketStatuses(result, chunk);
-      } catch {
-        // Transient gateway failure: retry this chunk on the next tick.
-        const backoff = now().getTime() + 30_000;
-        await Promise.allSettled(
-          chunk.map((t) =>
-            mutate(t.offPeakTaskId, (task) => ({
-              ...task,
-              nextPollAt: backoff,
-            })),
-          ),
-        );
+    // One status request may only carry tickets of one binding, so the
+    // credential read that authorizes it can refuse a different account.
+    const groups = new Map<string, StoredOffPeakTask[]>();
+    for (const task of due) {
+      const key = task.accountBinding ?? "";
+      const group = groups.get(key);
+      if (group) group.push(task);
+      else groups.set(key, [task]);
+    }
+    for (const group of groups.values()) {
+      const expectedAccountId = group[0]?.accountBinding;
+      for (let i = 0; i < group.length; i += 100) {
+        const chunk = group.slice(i, i + 100);
+        try {
+          const result = await client.batchStatus(
+            chunk.map((t) => t.serverTicketId!),
+            expectedAccountId,
+          );
+          await applyTicketStatuses(result, chunk);
+        } catch (failure) {
+          // Account changed after the pass check: skip without backoff so
+          // the next pass can poll again under the creating account.
+          if (failure instanceof OffPeakAccountChangedError) continue;
+          // Transient gateway failure: retry this chunk on the next tick.
+          const backoff = now().getTime() + 30_000;
+          await Promise.allSettled(
+            chunk.map((t) =>
+              mutate(t.offPeakTaskId, (task) => ({
+                ...task,
+                nextPollAt: backoff,
+              })),
+            ),
+          );
+        }
       }
     }
   }
