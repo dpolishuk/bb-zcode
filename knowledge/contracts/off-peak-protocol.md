@@ -130,8 +130,10 @@ interrupted `running` rows as queued continuations.
   continuation loop for 3102.
 - `/zcode-offpeak` list + cancel command.
 - Account binding: a task stores `accountBinding`, a non-secret hash of the
-  sign-in family and the saved `oauth:<family>:user_info` of the account that
-  created it (no tokens), taken from the same credential read that
+  sign-in family and the stable account id inside the saved
+  `oauth:<family>:user_info` of the account that created it (no tokens), so a
+  profile edit that keeps the same id does not change the binding, taken from
+  the same credential read that
   authorized the task's ticket. Status polling, ticket settlement and ticket
   replacement skip a bound task while the current sign-in has a different
   id or cannot be identified; dispatch fails such a task permanently

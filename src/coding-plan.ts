@@ -12,6 +12,31 @@ import { record, text } from "./protocol.js";
 
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+
+/**
+ * Stable account identifier inside the saved oauth:<family>:user_info.
+ * The profile JSON can change (display name, property order) while the
+ * account stays the same, so prefer its id. Unparseable or id-less values
+ * fall back to the saved text.
+ */
+function stableAccountIdentity(identity: string): string {
+  try {
+    const parsed: unknown = JSON.parse(identity);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const profile = parsed as Record<string, unknown>;
+      for (const key of ["id", "user_id", "userId", "uid"]) {
+        const value = profile[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+        if (typeof value === "number" && Number.isFinite(value))
+          return String(value);
+      }
+    }
+  } catch {
+    /* not JSON: use the saved text */
+  }
+  return identity.trim();
+}
+
 const origins = { zai: "https://api.z.ai", bigmodel: "https://bigmodel.cn" };
 const accessSchema = z.object({
   type: z.literal("zhipu-account"),
@@ -454,10 +479,17 @@ export class CodingPlanHost implements AccountHost {
   > {
     const login = (await this.readLogin()) ?? this.login;
     if (!login?.zcodeJwt || !login.token) return undefined;
-    // Hash of the family and saved identity only: stable across token
-    // refreshes, different for another account, and reveals no secret.
+    // Hash of the family and the stable account id only: stable across token
+    // refreshes and profile edits, different for another account, and
+    // reveals no secret.
     const accountId = login.identity.trim()
-      ? hash(JSON.stringify(["offpeak-account", login.family, login.identity]))
+      ? hash(
+          JSON.stringify([
+            "offpeak-account",
+            login.family,
+            stableAccountIdentity(login.identity),
+          ]),
+        )
       : undefined;
     return {
       jwt: login.zcodeJwt,

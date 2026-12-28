@@ -274,6 +274,38 @@ it.each([
   },
 );
 
+it("keeps the off-peak account binding when only the saved profile changes", async () => {
+  const f = fixture("zai");
+  f.credentials.zcodejwttoken = "private-jwt-canary";
+  const bind = async (profile: unknown) => {
+    f.credentials["oauth:zai:user_info"] =
+      typeof profile === "string" ? profile : JSON.stringify(profile);
+    f.save();
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET: "test-secret",
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      { fetch: f.fetcher as typeof fetch, readOsSecret: f.readOsSecret },
+    );
+    hosts.push(host);
+    await host.initialize(f.client);
+    return (await host.offPeakCredentials())?.accountId;
+  };
+  const original = await bind({ id: "private-user-canary", name: "Before" });
+  expect(original).toBeTruthy();
+  expect(await bind({ name: "After", id: "private-user-canary" })).toBe(
+    original,
+  );
+  expect(await bind({ id: "another-user", name: "Before" })).not.toBe(original);
+});
+
 it.each([0o600, 0o644, 0o640])(
   "applies the user-only rule to a ZCODE_CREDENTIAL_SECRET_FILE with mode %s",
   async (mode) => {

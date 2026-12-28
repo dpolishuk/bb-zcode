@@ -1,5 +1,13 @@
 # Knowledge log
 
+## 2026-12-28 (PR #19 review round 3)
+
+- **Fixed** off-peak account binding hashing the whole saved
+  `oauth:<family>:user_info` JSON: a profile edit or property-order change
+  for the same account produced a different binding and stopped or failed
+  existing tasks. The binding now uses the stable account id inside that
+  profile, and falls back to the saved text when no id is present.
+
 ## 2026-12-28 (PR #19 review round 2)
 
 - **Fixed** launch version discovery for a relocated macOS bundle: the
