@@ -164,10 +164,18 @@ async function readManagedCredentialKey(
   const managed = join(dirname(credentialsPath), "credential-secret");
   const sources: Array<() => Promise<string | undefined>> = [
     async () => env.ZCODE_CREDENTIAL_SECRET,
-    async () =>
-      env.ZCODE_CREDENTIAL_SECRET_FILE
-        ? readFile(env.ZCODE_CREDENTIAL_SECRET_FILE, "utf8")
-        : undefined,
+    async () => {
+      const file = env.ZCODE_CREDENTIAL_SECRET_FILE;
+      if (!file) return undefined;
+      const info = await stat(file).catch(() => undefined);
+      if (!info?.isFile()) return undefined;
+      // Same user-only rule as the default credential-secret file.
+      if (platform() !== "win32" && (info.mode & 0o77) !== 0)
+        throw failure(
+          "cannot read the desktop sign-in: ZCode's credential-secret file must be readable by this user only.",
+        );
+      return readFile(file, "utf8");
+    },
     async () => {
       const info = await stat(managed).catch(() => undefined);
       if (!info?.isFile()) return undefined;

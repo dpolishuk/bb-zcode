@@ -394,6 +394,35 @@ it("leaves the version unset for an explicit catalog even when a cache exists", 
   expect(launch.env.ZCODE_APP_VERSION).toBeUndefined();
 });
 
+it("reads a relocated macOS bundle's plist before older cached versions", () => {
+  const f = runtimeCacheFixture("bb-zcode-relocated-bundle-", ["4.0.0"]);
+  const contents = join(f.root, "Applications", "ZCode.app", "Contents");
+  const executable = join(contents, "Resources", "glm", "zcode.cjs");
+  const bundled = join(
+    contents,
+    "Resources",
+    "config",
+    "provider",
+    "zcode-builtin.json",
+  );
+  mkdirSync(join(executable, ".."), { recursive: true });
+  mkdirSync(join(bundled, ".."), { recursive: true });
+  writeFileSync(executable, "");
+  writeFileSync(bundled, "{}");
+  writeFileSync(
+    join(contents, "Info.plist"),
+    "<plist><dict><key>CFBundleShortVersionString</key><string>4.1.2</string></dict></plist>",
+  );
+  const launch = resolveLaunch(
+    { executable },
+    { HOME: f.root, ZCODE_ENDPOINT_ORIGIN: "https://zcode.z.ai" },
+  );
+  // The bundle's own version is known, so the older 4.0.0 cache must not
+  // replace the catalog shipped beside the executable.
+  expect(launch.env.ZCODE_APP_VERSION).toBe("4.1.2");
+  expect(launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(bundled);
+});
+
 it("prefers a release cache over the matching prerelease cache", () => {
   const f = runtimeCacheFixture("bb-zcode-prerelease-", [
     "4.1.2-beta.1",

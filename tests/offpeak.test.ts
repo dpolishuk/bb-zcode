@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -27,6 +27,8 @@ function fakeClient(options?: {
   batchResult?: (
     ticketIds: string[],
   ) => Promise<{ tickets: Array<{ ticketId: string; state: string }> }>;
+  /** Account authorizing tickets, like the gateway client's credential read. */
+  account?: () => string | undefined;
 }): OffPeakServerClient & {
   taken: string[];
   settled: string[];
@@ -40,7 +42,10 @@ function fakeClient(options?: {
     taken,
     settled,
     statuses,
-    async takeTicket(taskId: string) {
+    async takeTicket(taskId: string, expectedAccountId?: string) {
+      const accountId = options?.account?.();
+      if (expectedAccountId && accountId !== expectedAccountId)
+        throw new Error("off-peak account changed during ticket request");
       taken.push(taskId);
       if (options?.takeTicketResult) return options.takeTicketResult();
       const state = states[Math.min(taken.length - 1, states.length - 1)];
@@ -49,6 +54,7 @@ function fakeClient(options?: {
         state: state as "queued",
         position: 4,
         registeredAt: Date.now(),
+        ...(accountId ? { accountId } : {}),
       };
     },
     async batchStatus(ticketIds: string[]) {
@@ -1553,6 +1559,7 @@ it("does not replace a bound task's ticket under a different account", async () 
   let account: string | undefined = "account-a";
   const client = fakeClient({
     states: ["queued", "ready"],
+    account: () => account,
     batchResult: async (ticketIds) => ({
       tickets: ticketIds.map((ticketId) => ({
         ticketId,
@@ -1594,7 +1601,7 @@ it("does not dispatch a bound idle-time task under a different account", async (
   process.env.BB_BRIDGE_DIR = dir;
   const seed = createOffPeakService({
     storeDir: dir,
-    client: fakeClient({ states: ["ready"] }),
+    client: fakeClient({ states: ["ready"], account: () => "account-a" }),
     resolveAccountBinding: async () => "account-a",
   });
   const created = record(
@@ -1639,7 +1646,7 @@ it("dispatches a bound idle-time task while its own account stays signed in", as
   process.env.BB_BRIDGE_DIR = dir;
   const seed = createOffPeakService({
     storeDir: dir,
-    client: fakeClient({ states: ["ready"] }),
+    client: fakeClient({ states: ["ready"], account: () => "account-a" }),
     resolveAccountBinding: async () => "account-a",
   });
   await seed.handle(
@@ -1664,4 +1671,130 @@ it("dispatches a bound idle-time task while its own account stays signed in", as
     ),
   );
   await bridge.close();
+});
+
+it("binds a created task to the account that authorized its ticket", async () => {
+  let reads = 0;
+  const client = fakeClient({ account: () => "account-a" });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    // A separate binding read would see account B after the ticket read.
+    resolveAccountBinding: async () => {
+      reads += 1;
+      return "account-b";
+    },
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  );
+  expect(created.ok).toBe(true);
+  expect(
+    (await s.find(String(record(created.task).offPeakTaskId)))?.accountBinding,
+  ).toBe("account-a");
+  expect(reads).toBe(0);
+});
+
+it("fails creation when the ticket's credential read fails instead of storing an unbound task", async () => {
+  const client = fakeClient({
+    takeTicketResult: () =>
+      Promise.reject(new Error("cannot read the desktop sign-in")),
+  });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    resolveAccountBinding: async () => {
+      throw new Error("keyring locked");
+    },
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  );
+  expect(created.ok).toBe(false);
+  const tasks = existsSync(join(dir, "offpeak.json"))
+    ? JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8")).tasks
+    : [];
+  expect(tasks).toEqual([]);
+});
+
+it("still creates an unbound task when the sign-in saved no identity", async () => {
+  const client = fakeClient({ account: () => undefined });
+  const s = createOffPeakService({ storeDir: dir, client });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  );
+  expect(created.ok).toBe(true);
+  expect(
+    (await s.find(String(record(created.task).offPeakTaskId)))?.accountBinding,
+  ).toBeUndefined();
+});
+
+it("does not install a replacement ticket authorized by another account", async () => {
+  let account: string | undefined = "account-a";
+  const client = fakeClient({
+    states: ["queued", "ready"],
+    account: () => account,
+    batchResult: async (ticketIds) => ({
+      tickets: ticketIds.map((ticketId) => ({
+        ticketId,
+        state: ticketId === "ticket-1" ? "expired" : "ready",
+      })),
+    }),
+  });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    // The sync snapshot still sees account A, but the ticket request reads B.
+    resolveAccountBinding: async () => "account-a",
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  ) as unknown as { task: { offPeakTaskId: string } };
+  const id = created.task.offPeakTaskId;
+  account = "account-b";
+  await s.syncCycle();
+  expect(client.taken).toEqual([id]);
+  expect((await s.find(id))?.serverTicketId).toBe("ticket-1");
+});
+
+it("reads the current account once per sync pass for several bound tasks", async () => {
+  let reads = 0;
+  const client = fakeClient({ account: () => "account-a" });
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    resolveAccountBinding: async () => {
+      reads += 1;
+      return "account-a";
+    },
+  });
+  for (const thread of ["one", "two", "three"]) {
+    const created = record(
+      await s.handle(
+        "offPeak/create",
+        { title: thread, prompt: "p", model: "m" },
+        { ...context, threadId: thread, providerThreadId: thread },
+      ),
+    );
+    expect(created.ok).toBe(true);
+  }
+  reads = 0;
+  await s.syncCycle();
+  expect(reads).toBe(1);
 });

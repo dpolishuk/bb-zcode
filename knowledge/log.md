@@ -1,5 +1,19 @@
 # Knowledge log
 
+## 2026-12-28 (PR #19 review round 2)
+
+- **Fixed** launch version discovery for a relocated macOS bundle: the
+  plist beside the selected `ZCode.app` is read before cached versions, so
+  an older runtime cache no longer replaces that bundle's catalog.
+- **Changed** idle-time account binding: a task stores the account id
+  reported by the credential read that took its ticket, so the binding and
+  the ticket cannot come from different sign-ins. A failed credential read
+  fails ticket creation, so no unbound task is stored. Ticket replacement
+  passes the stored binding and refuses a ticket issued to another account.
+  A sync pass reads the current account once for all tasks.
+- **Fixed** `ZCODE_CREDENTIAL_SECRET_FILE` skipping the user-only permission
+  check applied to the default `credential-secret` file.
+
 ## 2026-12-28 (PR #19 review: catalog version, off-peak account binding)
 
 - **Fixed** `resolveLaunch()` filling `ZCODE_APP_VERSION` from the runtime

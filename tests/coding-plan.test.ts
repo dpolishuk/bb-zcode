@@ -196,6 +196,8 @@ function fixture(
     readOsSecret,
     save,
     writeManagedSecret,
+    managedSecret,
+    root,
     providerId,
     builtin,
     intercept: (fn: typeof intercept) => {
@@ -269,6 +271,39 @@ it.each([
     await expect(f.host.initialize(f.client)).rejects.toThrow(message);
     expect(f.fetcher).not.toHaveBeenCalled();
     expect(f.client.request).not.toHaveBeenCalled();
+  },
+);
+
+it.each([0o600, 0o644, 0o640])(
+  "applies the user-only rule to a ZCODE_CREDENTIAL_SECRET_FILE with mode %s",
+  async (mode) => {
+    const f = fixture("zai", "env");
+    const file = join(f.root, "explicit-secret");
+    writeFileSync(file, f.managedSecret, { mode: 0o600 });
+    chmodSync(file, mode);
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET_FILE: file,
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      { fetch: f.fetcher as typeof fetch, readOsSecret: f.readOsSecret },
+    );
+    hosts.push(host);
+    if (mode === 0o600) {
+      await host.initialize(f.client);
+      expect(host.planLabel).toBe("GLM Coding Plan");
+    } else {
+      await expect(host.initialize(f.client)).rejects.toThrow(
+        "readable by this user only",
+      );
+      expect(f.fetcher).not.toHaveBeenCalled();
+    }
   },
 );
 

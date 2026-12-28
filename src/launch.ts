@@ -118,6 +118,27 @@ function runtimeVersions(env: NodeJS.ProcessEnv): string[] {
 }
 
 /**
+ * Info.plist of the macOS app bundle that contains the selected executable,
+ * including a relocated bundle such as ~/Applications/ZCode.app. Undefined
+ * when the executable is not inside an app bundle.
+ */
+function bundlePlistPath(executable: string): string | undefined {
+  // Only macOS bundles have this layout, so the path shape is the check.
+  const match = /^(.*\.app)\/Contents\//.exec(executable);
+  return match ? join(match[1], "Contents", "Info.plist") : undefined;
+}
+
+function readBundlePlist(executable: string): string | undefined {
+  const plist = bundlePlistPath(executable);
+  if (!plist) return undefined;
+  try {
+    return readFileSync(plist, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The desktop reports its version to the account service. macOS keeps it in
  * the app bundle; elsewhere the runtime cache names the versions that ran, so
  * the newest cached one is the installed desktop.
@@ -128,39 +149,27 @@ function desktopVersion(
 ): string | undefined {
   const configured = env.ZCODE_APP_VERSION?.trim();
   if (configured) return configured;
-  if (process.platform === "darwin" && executable === bundle) {
-    try {
-      return readFileSync(
-        "/Applications/ZCode.app/Contents/Info.plist",
-        "utf8",
-      ).match(
-        /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/,
-      )?.[1];
-    } catch {
-      /* runtime cache below */
-    }
+  const plist = readBundlePlist(executable);
+  if (plist !== undefined) {
+    const version = plist.match(
+      /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/,
+    )?.[1];
+    if (version) return version;
   }
   return runtimeVersions(env)[0];
 }
 
 /**
  * Whether the desktop version is stated by the host rather than guessed from
- * the runtime cache: ZCODE_APP_VERSION, or a readable macOS app bundle plist.
+ * the runtime cache: ZCODE_APP_VERSION, or a readable plist in the macOS app
+ * bundle that contains the selected executable.
  */
 function desktopVersionIsKnown(
   env: NodeJS.ProcessEnv,
   executable: string,
 ): boolean {
   if (env.ZCODE_APP_VERSION?.trim()) return true;
-  if (process.platform === "darwin" && executable === bundle) {
-    try {
-      accessSync("/Applications/ZCode.app/Contents/Info.plist", constants.R_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return readBundlePlist(executable) !== undefined;
 }
 
 function runtimeCatalog(env: NodeJS.ProcessEnv, executable: string) {
