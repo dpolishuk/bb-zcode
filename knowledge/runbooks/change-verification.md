@@ -105,6 +105,12 @@ Keep these distinctions explicit in PR descriptions and validation records
   case the keyring path leaves unhandled. The managed-secret reader has
   synthetic fixtures (value format, fingerprint mismatch, permissive file);
   CI still exercises only synthetic fixtures.
+- Unit tests never read the developer's ZCode data: the bridge harness drops
+  ambient `ZCODE_*` variables and points `ZCODE_DATA_BASE_DIR` at an empty
+  directory (`isolatedEnv` in `tests/bridge.test.ts`). Without that, a
+  machine with a readable desktop sign-in exchanges the real login for
+  project tokens from inside `npm test` (observed as a connection to the
+  account API and an 8 s bridge test that otherwise takes 3 s).
 - `npm audit` and formatting are part of the release record, not proof of
   runtime behavior.
 

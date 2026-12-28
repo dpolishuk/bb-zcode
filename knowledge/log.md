@@ -21,6 +21,14 @@
 - **Verified** live on Ubuntu 24.04 with ZCode Desktop 4.2.1 (CLI 0.18.4)
   and bb 0.52.0 against GLM Coding Pro: managed-secret sign-in, project
   token, and both windows (5-hour and weekly) with real reset timestamps.
+- **Fixed** bridge tests reaching the developer's real ZCode account. The
+  harness spread `process.env` into the bridge, so once the desktop sign-in
+  is readable (keychain, or the managed secret after the change above) the
+  real account host exchanged it for project tokens during `npm test`. The
+  harness now drops ambient `ZCODE_*` variables and points
+  `ZCODE_DATA_BASE_DIR` at an empty directory; a connection trace of
+  `tests/bridge.test.ts` went from one connection to the account API to
+  none.
 
 ## 2026-12-14 (Linux Secret Service sign-in, PR #17 review)
 
