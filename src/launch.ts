@@ -124,7 +124,10 @@ function runtimeVersions(env: NodeJS.ProcessEnv): string[] {
  */
 function bundlePlistPath(executable: string): string | undefined {
   // Only macOS bundles have this layout, so the path shape is the check.
-  const normalized = executable.replaceAll("\\", "/");
+  const normalized =
+    process.platform === "win32"
+      ? executable.replaceAll("\\", "/")
+      : executable;
   const match = /^(.*\.app)\/Contents\//.exec(normalized);
   return match ? join(match[1], "Contents", "Info.plist") : undefined;
 }

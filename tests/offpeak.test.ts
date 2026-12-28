@@ -1656,6 +1656,67 @@ it("waits to dispatch a ready bound task until its creating account returns", as
   await bridge.close();
 });
 
+it("does not let waiting tasks for another account block the signed-in account", async () => {
+  process.env.BB_BRIDGE_DIR = dir;
+  let account = "account-a";
+  const seed = createOffPeakService({
+    storeDir: dir,
+    client: fakeClient({ states: ["ready"], account: () => account }),
+    resolveAccountBinding: async () => account,
+  });
+  for (const thread of ["older-1", "older-2"]) {
+    const created = record(
+      await seed.handle(
+        "offPeak/create",
+        { title: thread, prompt: "p", model: "glm-4.7" },
+        { threadId: thread, providerThreadId: thread, cwd: "/workspace" },
+      ),
+    );
+    expect(created.ok).toBe(true);
+  }
+  account = "account-b";
+  const createdB = record(
+    await seed.handle(
+      "offPeak/create",
+      { title: "later-b", prompt: "p", model: "glm-4.7" },
+      { threadId: "thread", providerThreadId: "native-1", cwd: "/workspace" },
+    ),
+  );
+  expect(createdB.ok).toBe(true);
+  const bId = String(record(createdB.task).offPeakTaskId);
+  const readStore = () =>
+    JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8")) as {
+      tasks: Array<Record<string, unknown>>;
+    };
+  expect(readStore().tasks.map((task) => task.accountBinding)).toEqual([
+    "account-a",
+    "account-a",
+    "account-b",
+  ]);
+
+  const harness = offPeakHarness(dir, "done", "ok", false, { id: "account-b" });
+  const { bridge, calls, cwd, until, rpc } = harness;
+  await rpc("thread/start", {
+    threadId: "thread",
+    cwd,
+    options: offPeakOptions,
+    instructionMode: "replace",
+  });
+  await until(() =>
+    calls.some(
+      (c) => c.method === "session/send" && c.params.offPeakTaskId === bId,
+    ),
+  );
+  const statuses = Object.fromEntries(
+    readStore().tasks.map((task) => [task.offPeakTaskId, task.status]),
+  );
+  expect(statuses[bId]).not.toBe("failed");
+  for (const task of readStore().tasks) {
+    if (task.accountBinding === "account-a") expect(task.status).toBe("queued");
+  }
+  await bridge.close();
+});
+
 it("dispatches a bound idle-time task while its own account stays signed in", async () => {
   process.env.BB_BRIDGE_DIR = dir;
   const seed = createOffPeakService({

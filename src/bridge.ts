@@ -1705,7 +1705,25 @@ export function createBridge(
     await offpeak.ready().catch(() => undefined);
     await offpeak.syncCycle().catch(() => undefined);
     if (closed) return;
+    // Skip bound tasks whose account is not signed in before claiming a
+    // dispatch slot. Otherwise two waiting tasks can occupy both slots on
+    // every tick and starve a later task for the current account.
+    let currentAccount: string | undefined;
+    let accountKnown = false;
+    if (offpeak.due(new Date()).some((task) => task.accountBinding)) {
+      try {
+        currentAccount = (await offPeakCredentials?.())?.accountId;
+        accountKnown = true;
+      } catch {
+        accountKnown = false;
+      }
+    }
     for (const task of offpeak.due(new Date())) {
+      if (
+        task.accountBinding &&
+        (!accountKnown || currentAccount !== task.accountBinding)
+      )
+        continue;
       if (offPeakDispatching.size >= 2) break;
       if (!offpeak.beginRun(task.offPeakTaskId)) continue;
       offPeakDispatching.add(task.offPeakTaskId);

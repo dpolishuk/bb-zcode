@@ -1,5 +1,16 @@
 # Knowledge log
 
+## 2026-12-28 (PR #19 review round 5)
+
+- **Fixed** dispatch slots being held by ready tasks whose account is not
+  signed in. Those tasks are skipped before a slot is claimed, so later
+  ready tasks for the current account can still dispatch. The tasks stay
+  queued until their creating account returns.
+- **Fixed** bundle plist lookup so backslashes are treated as separators
+  only on Windows. A literal backslash in a POSIX directory name no longer
+  points the lookup at a different path.
+- **Fixed** `/zcode-offpeak` listing the store before it finished loading.
+
 ## 2026-12-28 (PR #19 review round 4)
 
 - **Fixed** off-peak binding for a supported sign-in that saved no
