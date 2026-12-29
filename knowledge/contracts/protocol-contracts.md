@@ -36,6 +36,8 @@ verified:
     at: 2026-10-22T11:22:00Z
   - by: zcode-agent/GLM-5.3
     at: 2026-11-02T09:50:00Z
+  - by: zcode-agent/GLM-5.4 (live probe through CodingPlanHost on Linux, managed secret store)
+    at: 2026-12-28T13:20:00Z
 ---
 
 # Protocol contracts
@@ -163,6 +165,25 @@ prefix>/zcode-builtin.json` over the app-bundled JSON when it exists. This
   prereleases, dot-separated identifiers compare numerically when both are
   numeric and otherwise lexically. Regressions:
   `tests/protocol.test.ts`.
+
+  Managed secret store (2026-12-28, Linux desktop without a keyring): when
+  ZCode has no OS credential store to bind to, it writes no
+  `credential-source` pin and stores values as
+  `enc:v2:env:<key fingerprint>:<iv>.<tag>.<data>`. The key is
+  `SHA-256(secret)` over the first available managed secret -
+  `ZCODE_CREDENTIAL_SECRET`, else the file named by
+  `ZCODE_CREDENTIAL_SECRET_FILE`, else the user-only `credential-secret`
+  beside `credentials.json` (32-4096 bytes, no group/other bits on
+  non-Windows) - and the fingerprint is the first 24 hex digits of
+  `SHA-256(key)`. `readManagedCredentialKey` tries the three sources in that
+  order and keeps the first whose fingerprint matches the value, so one reader
+  serves the desktop fallback, wrapper scripts that export
+  `ZCODE_CREDENTIAL_SECRET_FILE`, and headless hosts. A managed file other
+  users could read is refused with a sanitized error, as ZCode does; when no
+  source matches, the usual decrypt failure follows. Regression:
+  `tests/coding-plan.test.ts` (managed-secret fixture, fingerprint mismatch,
+  permissive file). PR #17's keyring lookup does not reach this store: a
+  Linux desktop can fall back to it even with `secret-tool` installed.
 
 ## Translation rules
 

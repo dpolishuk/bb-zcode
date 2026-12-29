@@ -129,6 +129,37 @@ interrupted `running` rows as queued continuations.
   settle-hook outcome reporting) plus the `modelExecution` block above;
   continuation loop for 3102.
 - `/zcode-offpeak` list + cancel command.
+- Account binding: a task stores `accountBinding`, a non-secret hash of the
+  sign-in family and the stable account id of the account that created it
+  (no tokens), taken from the same credential read that authorized the
+  task's ticket. The id comes from the saved `oauth:<family>:user_info`
+  when present, so a profile edit that keeps the same id does not change
+  the binding. When that profile is missing, the id comes from the JWT
+  payload (`sub`, `user_id`, `userId`, `uid`, or `id`), or from the
+  plan key when the JWT has no id claim. Status polling, ticket settlement
+  and ticket replacement skip a bound task while the current sign-in has a
+  different id or cannot be identified. Status and settlement also pass the
+  stored binding into the credential read that sends the request, and
+  tickets are grouped by binding so one request cannot mix accounts.
+  Dispatch does not send a bound task under another account and does not
+  fail it: the task stays queued and dispatches after the creating account
+  signs back in. If dispatch finds no credentials or cannot read them, a
+  bound task is deferred with backoff, releases its dispatch slot and does
+  not record a failure strike. Tasks stored without a binding keep the
+  previous behavior, including permanent failure when credentials are
+  missing.
+- Orphan replacement tickets: a replacement ticket that is not installed is
+  stored in `pendingOrphanTickets` on its task together with the account that
+  issued it. Settlement passes that account, and a failed settlement is
+  retried on later sync passes, including after a restart.
+- Bridge shutdown: closing the bridge stops claiming idle-time tasks and
+  prevents a new ZCode child from starting. If the bridge closes before the
+  native `session/send` request starts, any resulting dispatch error releases
+  the claim and returns the task to the queue without a failure strike. This
+  includes pending session startup (`session/resume`) and preparation inside
+  `send()`, such as changing the permission mode. Cancelled tasks remain
+  cancelled. Errors while the bridge is open, and errors after the native
+  prompt request started, keep their existing failure behavior.
 - Out of scope v1: standalone `init` tasks (ours are always session-bound),
   pause/continue, BigModel Team identity headers, client/configs
   gray-release check, native mock gateway (tests inject a fake client).

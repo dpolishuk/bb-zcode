@@ -28,13 +28,27 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((close) => close()));
 });
+/**
+ * The bridge under test must not see the developer's own ZCode installation:
+ * with a readable desktop sign-in, the real account host would exchange it
+ * for project tokens from inside a unit test. Ambient ZCODE_* variables (a
+ * ZCode-launched shell exports its catalog paths) are dropped for the same
+ * reason, and the data directory points at an empty one.
+ */
+function isolatedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of Object.keys(env))
+    if (name.startsWith("ZCODE_")) delete env[name];
+  env.ZCODE_DATA_BASE_DIR = mkdtempSync(join(tmpdir(), "bb-zcode-data-"));
+  return env;
+}
 function harness(extra: Parameters<typeof createBridge>[0] = {}) {
   const messages: Record<string, unknown>[] = [];
   const bridge = createBridge({
     ...extra,
     write: (message) => messages.push(message),
     env: {
-      ...process.env,
+      ...isolatedEnv(),
       BB_ZCODE_EXECUTABLE: fixture,
       BB_ZCODE_NODE_EXECUTABLE: process.execPath,
     },

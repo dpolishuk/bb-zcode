@@ -25,6 +25,8 @@ verified:
     at: 2026-11-09T13:10:00Z
   - by: user (Provider usage panel shows the ZCode windows in an installed bb run)
     at: 2026-11-09T18:30:00Z
+  - by: zcode-agent/GLM-5.4 (live probe through CodingPlanHost on Linux, GLM Coding Pro)
+    at: 2026-12-28T13:21:00Z
 ---
 
 # Z.ai Coding Plan quota API and bb usage surfaces
@@ -33,6 +35,16 @@ Researched 2026-11-09 against upstream sync `a60ba6a` (CLI 0.17.1) and
 implemented the same day. The zai family was exercised live through
 `CodingPlanHost.usageWindows()` (GLM Coding Max: 5-hour/weekly/MCP windows
 with real reset timestamps); the bigmodel family has fixture coverage only.
+On 2026-12-28 the same call was exercised live against GLM Coding Pro on
+Linux. What `usageWindows()` returned is confirmed: a 5-hour window and a
+weekly window, each with a used percentage and a real reset timestamp, and no
+MCP quota window. `usageWindows()` returns only labels, percentages and reset
+times, so it cannot show the response's `level` or row types. That the plan
+reported `level: "pro"` and `CREDIT_LIMIT` rows, and that its response had no
+MCP time row, is the PR author's observation of the raw response; no
+sanitized raw response is recorded here, so treat those raw-response details
+as unverified. The `CREDIT_LIMIT` mapping itself is covered by fixtures in
+`tests/coding-plan.test.ts`.
 
 ## Quota endpoint
 
@@ -54,11 +66,16 @@ percentage?, nextResetTime?, usageDetails?[{modelCode?, usage?}]}`.
 
 Window identity (upstream dashboard matching rules):
 
-| Window   | Match                                                   |
-| -------- | ------------------------------------------------------- |
-| 5-hour   | `type === "TOKENS_LIMIT" && unit === 3 && number === 5` |
-| Weekly   | `type === "TOKENS_LIMIT" && unit === 6`                 |
-| MCP time | `type === "TIME_LIMIT" && unit === 5 && number === 1`   |
+| Window   | Match                                                                    |
+| -------- | ------------------------------------------------------------------------ |
+| 5-hour   | `type` is `TOKENS_LIMIT` or `CREDIT_LIMIT`, `unit === 3`, `number === 5` |
+| Weekly   | `type` is `TOKENS_LIMIT` or `CREDIT_LIMIT`, `unit === 6`                 |
+| MCP time | `type === "TIME_LIMIT" && unit === 5 && number === 1`                    |
+
+Token-metered plans (GLM Coding Max) report `TOKENS_LIMIT`; credit-metered
+plans (GLM Coding Pro, `level: "pro"`) report `CREDIT_LIMIT` with the same
+unit/number identity and with credits as `usage`, `currentValue` and
+`remaining` (12000 per 5 hours and 60000 per week on that plan).
 
 Adjacent endpoints discovered but not wired: `/api/v1/coding-plan/reset`
 (5h/weekly reset opportunities, status/use/history - the Desktop
@@ -116,8 +133,9 @@ refresh})` → daemon `provider/usage` → the bridge quota fetch. The panel's
 ## Implemented mapping (`src/coding-plan.ts`, `src/bridge.ts`)
 
 - `quotaWindows(limits, now)` maps in a fixed display order: `5-hour window`
-  (TOKENS_LIMIT/unit3/number5), `Weekly window` (TOKENS_LIMIT/unit6),
-  `MCP quota` (TIME_LIMIT/unit5/number1); `usedPercent = percentage`
+  (TOKENS_LIMIT or CREDIT_LIMIT/unit3/number5), `Weekly window`
+  (TOKENS_LIMIT or CREDIT_LIMIT/unit6), `MCP quota`
+  (TIME_LIMIT/unit5/number1); `usedPercent = percentage`
   (already used-percent), `resetsAt = ISO(nextResetTime)` only while it is in
   the future.
 - `CodingPlanHost.usageWindows()` does one bounded GET with the short-lived

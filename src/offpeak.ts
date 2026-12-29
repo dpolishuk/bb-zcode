@@ -103,7 +103,21 @@ const storedFieldsSchema = z.object({
   deferred: z.number().int().nonnegative().optional(),
   transientFailures: z.number().int().nonnegative().optional(),
   settled: z.boolean().optional(),
+  /** Replacement tickets that were issued but not installed, awaiting settlement. */
+  pendingOrphanTickets: z
+    .array(
+      z.object({
+        ticketId: z.string().min(1),
+        accountBinding: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
   failureReason: z.string().optional(),
+  /**
+   * Non-secret id of the account that authorized the task (hash of the
+   * family and saved identity). Absent on tasks stored before binding.
+   */
+  accountBinding: z.string().min(1).optional(),
   startedAt: z.number().int().optional(),
   endedAt: z.number().int().optional(),
   updatedAt: z.number().int(),
@@ -140,14 +154,27 @@ export type OffPeakTicketState =
   "queued" | "ready" | "active" | "expired" | "settled" | "not_found";
 
 export interface OffPeakServerClient {
-  takeTicket(taskId: string): Promise<{
+  /**
+   * Takes a ticket. With expectedAccountId, the request is refused when the
+   * credentials it reads belong to another account. The result reports the
+   * non-secret accountId of the credentials that authorized the ticket, when
+   * the client knows it.
+   */
+  takeTicket(
+    taskId: string,
+    expectedAccountId?: string,
+  ): Promise<{
     ticketId: string;
     state: OffPeakTicketState;
     position?: number;
     nextPollAfterMs?: number;
     registeredAt: number;
+    accountId?: string;
   }>;
-  batchStatus(ticketIds: string[]): Promise<{
+  batchStatus(
+    ticketIds: string[],
+    expectedAccountId?: string,
+  ): Promise<{
     nextPollAfterMs?: number;
     tickets: Array<{
       ticketId: string;
@@ -156,12 +183,22 @@ export interface OffPeakServerClient {
       activeDeadline?: number;
     }>;
   }>;
-  settle(ticketId: string): Promise<void>;
+  settle(ticketId: string, expectedAccountId?: string): Promise<void>;
 }
 
 export interface OffPeakCredentials {
   jwt: string;
   codingPlanApiKey: string;
+  /** Non-secret id of the account these credentials belong to. */
+  accountId?: string;
+}
+
+/** The gateway credentials changed to another account before a ticket request. */
+export class OffPeakAccountChangedError extends Error {
+  constructor() {
+    super("off-peak account changed during ticket request");
+    this.name = "OffPeakAccountChangedError";
+  }
 }
 
 const ticketStateSchema = z.enum([
@@ -198,8 +235,13 @@ export function createOffPeakServerClient(deps: {
     method: "GET" | "POST",
     suffix: string,
     body?: unknown,
-  ): Promise<unknown> {
+    expectedAccountId?: string,
+  ): Promise<{ body: unknown; accountId?: string }> {
     const credentials = await deps.resolveCredentials();
+    // The ticket is authorized by exactly these credentials, so the account
+    // check and the reported account come from the same read.
+    if (expectedAccountId && credentials.accountId !== expectedAccountId)
+      throw new OffPeakAccountChangedError();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
@@ -235,7 +277,7 @@ export function createOffPeakServerClient(deps: {
           errorBody.next_take_at ?? errorBody.data?.next_take_at,
         );
       }
-      return json;
+      return { body: json, accountId: credentials.accountId };
     } catch (failure) {
       if (failure instanceof OffPeakServerError) throw failure;
       throw new OffPeakServerError(
@@ -247,10 +289,14 @@ export function createOffPeakServerClient(deps: {
     }
   }
   return {
-    async takeTicket(taskId) {
-      const body = record(
-        await request("POST", "/ticket", { task_id: taskId }),
+    async takeTicket(taskId, expectedAccountId) {
+      const response = await request(
+        "POST",
+        "/ticket",
+        { task_id: taskId },
+        expectedAccountId,
       );
+      const body = record(response.body);
       const state = ticketStateSchema.parse(body.state);
       return {
         ticketId: z.string().min(1).parse(body.ticket_id),
@@ -264,11 +310,19 @@ export function createOffPeakServerClient(deps: {
           ? {}
           : { nextPollAfterMs: z.number().parse(body.next_poll_after) * 1000 }),
         registeredAt: Date.now(),
+        ...(response.accountId ? { accountId: response.accountId } : {}),
       };
     },
-    async batchStatus(ticketIds) {
+    async batchStatus(ticketIds, expectedAccountId) {
       const body = record(
-        await request("POST", "/ticket/status", { ticket_ids: ticketIds }),
+        (
+          await request(
+            "POST",
+            "/ticket/status",
+            { ticket_ids: ticketIds },
+            expectedAccountId,
+          )
+        ).body,
       );
       const tickets = Array.isArray(body.tickets)
         ? body.tickets.map(record)
@@ -289,8 +343,13 @@ export function createOffPeakServerClient(deps: {
         })),
       };
     },
-    async settle(ticketId) {
-      await request("POST", `/ticket/${encodeURIComponent(ticketId)}/settle`);
+    async settle(ticketId, expectedAccountId) {
+      await request(
+        "POST",
+        `/ticket/${encodeURIComponent(ticketId)}/settle`,
+        undefined,
+        expectedAccountId,
+      );
     },
   };
 }
@@ -325,6 +384,12 @@ export function createOffPeakService(options: {
   storeDir?: string;
   now?: () => Date;
   client: OffPeakServerClient;
+  /**
+   * Non-secret id of the currently signed-in account, or undefined when it
+   * cannot be determined. Bound tasks only get replacement tickets while it
+   * matches the account that created them.
+   */
+  resolveAccountBinding?: () => Promise<string | undefined>;
 }) {
   const now = options.now ?? (() => new Date());
   const client = options.client;
@@ -341,6 +406,7 @@ export function createOffPeakService(options: {
   const creating = new Set<string>();
   // In-flight ticket retakes per task (orphan-ticket guard).
   const retaking = new Set<string>();
+  const settlingOrphans = new Set<string>();
 
   function load(): Promise<void> {
     loading ??= (async () => {
@@ -459,6 +525,32 @@ export function createOffPeakService(options: {
     }
   }
 
+  /**
+   * Whether a bound task may act under the current sign-in. Tasks without a
+   * binding (stored before binding existed) keep the previous behavior.
+   */
+  async function boundToCurrentAccount(
+    task: StoredOffPeakTask,
+    currentAccount?: () => Promise<string | undefined>,
+  ): Promise<boolean> {
+    if (!task.accountBinding || !options.resolveAccountBinding) return true;
+    const current = await (currentAccount ?? readCurrentAccount)();
+    return current === task.accountBinding;
+  }
+
+  async function readCurrentAccount(): Promise<string | undefined> {
+    return options.resolveAccountBinding!().catch(() => undefined);
+  }
+
+  /**
+   * One current-account read shared by every task in a sync pass, so a slow
+   * or locked keyring costs one lookup per pass instead of one per task.
+   */
+  function accountSnapshot(): () => Promise<string | undefined> {
+    let pending: Promise<string | undefined> | undefined;
+    return () => (pending ??= readCurrentAccount());
+  }
+
   async function createReserved(
     input: z.infer<typeof createParamsSchema>,
     context: {
@@ -495,6 +587,8 @@ export function createOffPeakService(options: {
       ...(input.thoughtLevel ? { thoughtLevel: input.thoughtLevel } : {}),
       serverTicketId: ticket.ticketId,
       schedulable: ticket.state === "ready",
+      // Bind the task to the account whose credentials took its ticket.
+      ...(ticket.accountId ? { accountBinding: ticket.accountId } : {}),
       ...(ticket.nextPollAfterMs !== undefined
         ? {
             nextPollAt:
@@ -566,50 +660,137 @@ export function createOffPeakService(options: {
     throw new ProtocolError(`Unknown off-peak method ${method}.`, -32601);
   }
 
+  /**
+   * Settle a replacement ticket that was issued but never installed, using
+   * only the account that issued it. The ticket stays stored until settlement
+   * succeeds, so a later pass retries it when that account returns.
+   */
+  async function settleOrphan(
+    id: string,
+    orphan: { ticketId: string; accountBinding?: string },
+  ): Promise<void> {
+    const key = JSON.stringify([id, orphan.ticketId]);
+    if (settlingOrphans.has(key)) return;
+    settlingOrphans.add(key);
+    try {
+      await client.settle(orphan.ticketId, orphan.accountBinding);
+      await mutate(id, (t) => {
+        const { pendingOrphanTickets, ...next } = t;
+        const remaining = (pendingOrphanTickets ?? []).filter(
+          (entry) => entry.ticketId !== orphan.ticketId,
+        );
+        return remaining.length
+          ? { ...next, pendingOrphanTickets: remaining }
+          : next;
+      });
+    } catch {
+      /* retained in the store for a later sync pass */
+    } finally {
+      settlingOrphans.delete(key);
+    }
+  }
+
+  async function discardOrphan(
+    current: StoredOffPeakTask,
+    ticket: { ticketId: string; accountId?: string },
+  ): Promise<void> {
+    // The ticket was issued to the account that reported it. A mismatched
+    // replacement therefore must not be settled under the task's account.
+    const binding = ticket.accountId ?? current.accountBinding;
+    const orphan = {
+      ticketId: ticket.ticketId,
+      ...(binding ? { accountBinding: binding } : {}),
+    };
+    await mutate(current.offPeakTaskId, (t) => ({
+      ...t,
+      pendingOrphanTickets: [...(t.pendingOrphanTickets ?? []), orphan],
+    })).catch(() => undefined);
+    await settleOrphan(current.offPeakTaskId, orphan);
+  }
+
   /** One batch sync pass: apply ticket states, re-take expired, settle finals. */
   async function syncCycle(): Promise<void> {
     await load();
+    const currentAccount = accountSnapshot();
     const active = loaded!.filter(
       (t) => !TERMINAL_STATUSES.has(t.status) && t.serverTicketId,
     );
-    const settleOutbox = loaded!.filter(
-      (t) =>
+    const settleOutbox: StoredOffPeakTask[] = [];
+    for (const t of loaded!)
+      if (
         TERMINAL_STATUSES.has(t.status) &&
         t.settled !== true &&
-        t.serverTicketId,
-    );
+        t.serverTicketId &&
+        (await boundToCurrentAccount(t, currentAccount))
+      )
+        settleOutbox.push(t);
+    const orphanRetries: Array<Promise<void>> = [];
+    for (const t of loaded!)
+      if (t.pendingOrphanTickets?.length && !retaking.has(t.offPeakTaskId))
+        for (const orphan of t.pendingOrphanTickets)
+          orphanRetries.push(settleOrphan(t.offPeakTaskId, orphan));
+    await Promise.allSettled(orphanRetries);
     await Promise.allSettled(
       settleOutbox.map(async (task) => {
-        await client.settle(task.serverTicketId!);
+        try {
+          await client.settle(task.serverTicketId!, task.accountBinding);
+        } catch (failure) {
+          // The account changed between the pass check and the credential
+          // read. Leave settlement unrecorded so a later pass can retry.
+          if (failure instanceof OffPeakAccountChangedError) return;
+          throw failure;
+        }
         await mutate(task.offPeakTaskId, (t) => ({ ...t, settled: true }));
       }),
     );
     if (!active.length) return;
-    const due = active.filter(
-      (t) => t.nextPollAt === undefined || t.nextPollAt <= now().getTime(),
-    );
+    const due: StoredOffPeakTask[] = [];
+    for (const t of active) {
+      if (t.nextPollAt !== undefined && t.nextPollAt > now().getTime())
+        continue;
+      // Recovery under another account must not poll or replace this
+      // task's ticket with that account's credentials.
+      if (!(await boundToCurrentAccount(t, currentAccount))) continue;
+      due.push(t);
+    }
     if (!due.length) return;
     // The gateway caps ticket_ids at 100 per batch request; poll in chunks
     // and apply each response only to its own chunk - a response's ticket
     // map covers just the ids that were asked for.
-    for (let i = 0; i < due.length; i += 100) {
-      const chunk = due.slice(i, i + 100);
-      try {
-        const result = await client.batchStatus(
-          chunk.map((t) => t.serverTicketId!),
-        );
-        await applyTicketStatuses(result, chunk);
-      } catch {
-        // Transient gateway failure: retry this chunk on the next tick.
-        const backoff = now().getTime() + 30_000;
-        await Promise.allSettled(
-          chunk.map((t) =>
-            mutate(t.offPeakTaskId, (task) => ({
-              ...task,
-              nextPollAt: backoff,
-            })),
-          ),
-        );
+    // One status request may only carry tickets of one binding, so the
+    // credential read that authorizes it can refuse a different account.
+    const groups = new Map<string, StoredOffPeakTask[]>();
+    for (const task of due) {
+      const key = task.accountBinding ?? "";
+      const group = groups.get(key);
+      if (group) group.push(task);
+      else groups.set(key, [task]);
+    }
+    for (const group of groups.values()) {
+      const expectedAccountId = group[0]?.accountBinding;
+      for (let i = 0; i < group.length; i += 100) {
+        const chunk = group.slice(i, i + 100);
+        try {
+          const result = await client.batchStatus(
+            chunk.map((t) => t.serverTicketId!),
+            expectedAccountId,
+          );
+          await applyTicketStatuses(result, chunk);
+        } catch (failure) {
+          // Account changed after the pass check: skip without backoff so
+          // the next pass can poll again under the creating account.
+          if (failure instanceof OffPeakAccountChangedError) continue;
+          // Transient gateway failure: retry this chunk on the next tick.
+          const backoff = now().getTime() + 30_000;
+          await Promise.allSettled(
+            chunk.map((t) =>
+              mutate(t.offPeakTaskId, (task) => ({
+                ...task,
+                nextPollAt: backoff,
+              })),
+            ),
+          );
+        }
       }
     }
   }
@@ -674,6 +855,9 @@ export function createOffPeakService(options: {
     nextPoll?: number,
   ): Promise<void> {
     if (task.status === "paused" || TERMINAL_STATUSES.has(task.status)) return;
+    // Never replace a ticket under an account other than the one that
+    // created the task (Desktop switched accounts while it was pending).
+    if (!(await boundToCurrentAccount(task))) return;
     // Single-flight per task: a 3102 requeue and a concurrent status poll
     // can both decide to retake; the gateway take is not documented as
     // idempotent, so a second in-flight take would strand an orphan ticket.
@@ -702,7 +886,20 @@ export function createOffPeakService(options: {
     )
       return;
     try {
-      const ticket = await client.takeTicket(task.offPeakTaskId);
+      const ticket = await client.takeTicket(
+        task.offPeakTaskId,
+        current.accountBinding,
+      );
+      // The client reports which account authorized the new ticket; a bound
+      // task never installs a ticket issued to another account.
+      if (
+        current.accountBinding &&
+        ticket.accountId !== undefined &&
+        ticket.accountId !== current.accountBinding
+      ) {
+        await discardOrphan(current, ticket);
+        return;
+      }
       // Recheck after the take: a cancel or a concurrent replacement during
       // the in-flight request leaves this ticket unused. A terminal task
       // with settled=true would never pick it up in the outbox, so settle
@@ -714,7 +911,7 @@ export function createOffPeakService(options: {
         after.status === "paused" ||
         TERMINAL_STATUSES.has(after.status)
       ) {
-        await client.settle(ticket.ticketId).catch(() => undefined);
+        await discardOrphan(current, ticket);
         return;
       }
       await mutate(task.offPeakTaskId, (t) => ({
@@ -802,6 +999,25 @@ export function createOffPeakService(options: {
           : t,
       );
       return false;
+    }
+  }
+
+  /**
+   * The bridge closed before the prompt was sent. Return the task to the
+   * queue without a failure strike; terminal tasks, including cancelled
+   * ones, stay as they are.
+   */
+  async function requeueUnsent(id: string): Promise<void> {
+    try {
+      const current = await find(id);
+      if (current?.status === "running")
+        await mutate(id, (t) =>
+          t.status === "running"
+            ? { ...t, status: "queued", updatedAt: now().getTime() }
+            : t,
+        );
+    } finally {
+      dispatching.delete(id);
     }
   }
 
@@ -1003,6 +1219,7 @@ export function createOffPeakService(options: {
     beginRun,
     deferRun,
     retryRun,
+    requeueUnsent,
     markRunning,
     markAdmitted,
     completeRun,

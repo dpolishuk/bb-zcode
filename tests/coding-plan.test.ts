@@ -1,5 +1,5 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ const hosts: CodingPlanHost[] = [];
 afterEach(() => hosts.splice(0).forEach((host) => host.close()));
 function fixture(
   family: "zai" | "bigmodel" = "zai",
-  encrypted: boolean | "os" = false,
+  encrypted: boolean | "os" | "env" = false,
 ) {
   const root = mkdtempSync(join(tmpdir(), "bb-zcode-account-"));
   const data = join(root, ".zcode", "v2");
@@ -43,20 +43,29 @@ function fixture(
     }),
   };
   const osKey = randomBytes(32);
+  // The secret ZCode keeps beside credentials.json when it has no keyring.
+  const managedSecret = randomBytes(48).toString("base64url");
+  const managedKey = createHash("sha256").update(managedSecret).digest();
   const encrypt = (value: string) => {
     const iv = randomBytes(12);
-    const cipher = createCipheriv(
-      "aes-256-gcm",
+    const key =
       encrypted === "os"
         ? osKey
-        : createHash("sha256").update("test-secret").digest(),
-      iv,
-    );
+        : encrypted === "env"
+          ? managedKey
+          : createHash("sha256").update("test-secret").digest();
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
     const data = Buffer.concat([cipher.update(value), cipher.final()]);
+    const fingerprint = createHash("sha256")
+      .update(key)
+      .digest("hex")
+      .slice(0, 24);
     const prefix =
       encrypted === "os"
-        ? `enc:v2:os:${createHash("sha256").update(osKey).digest("hex").slice(0, 24)}:`
-        : "enc:v1:";
+        ? `enc:v2:os:${fingerprint}:`
+        : encrypted === "env"
+          ? `enc:v2:env:${fingerprint}:`
+          : "enc:v1:";
     return `${prefix}${iv.toString("base64url")}.${cipher.getAuthTag().toString("base64url")}.${data.toString("base64url")}`;
   };
   const save = () =>
@@ -80,6 +89,9 @@ function fixture(
       },
     }),
   );
+  const writeManagedSecret = (secret: string) =>
+    writeFileSync(join(data, "credential-secret"), secret, { mode: 0o600 });
+  if (encrypted === "env") writeManagedSecret(managedSecret);
   let now = 1_800_000_000_000;
   let tokenCount = 0;
   let intercept: ((path: string) => unknown) | undefined;
@@ -183,6 +195,9 @@ function fixture(
     credentials,
     readOsSecret,
     save,
+    writeManagedSecret,
+    managedSecret,
+    root,
     providerId,
     builtin,
     intercept: (fn: typeof intercept) => {
@@ -191,6 +206,7 @@ function fixture(
     advance: () => {
       now += 3600_000;
     },
+    now: () => now,
   };
 }
 
@@ -234,6 +250,150 @@ it("loads ZCode 4.0 Coding Plan credentials backed by the OS keychain", async ()
   expect(f.host.planProviderId).toBe(f.providerId);
   expect(f.client.request).toHaveBeenCalledOnce();
 });
+
+it("loads Coding Plan credentials backed by ZCode's managed secret file", async () => {
+  const f = fixture("zai", "env");
+  await f.host.initialize(f.client);
+  expect(f.readOsSecret).not.toHaveBeenCalled();
+  expect(f.host.planLabel).toBe("GLM Coding Plan");
+  expect(f.host.planProviderId).toBe(f.providerId);
+});
+
+it.each([
+  ["a different secret", "cannot decrypt desktop sign-in"],
+  ["a group-readable file", "readable by this user only"],
+])(
+  "rejects a managed secret that is %s without releasing credentials",
+  async (damage, message) => {
+    if (damage === "a group-readable file" && process.platform === "win32")
+      return;
+    const f = fixture("zai", "env");
+    if (damage === "a different secret")
+      f.writeManagedSecret(randomBytes(48).toString("base64url"));
+    else chmodSync(join(f.data, "credential-secret"), 0o640);
+    await expect(f.host.initialize(f.client)).rejects.toThrow(message);
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.client.request).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the off-peak account binding when only the saved profile changes", async () => {
+  const f = fixture("zai");
+  f.credentials.zcodejwttoken = "private-jwt-canary";
+  const bind = async (profile: unknown) => {
+    f.credentials["oauth:zai:user_info"] =
+      typeof profile === "string" ? profile : JSON.stringify(profile);
+    f.save();
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET: "test-secret",
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
+    );
+    hosts.push(host);
+    await host.initialize(f.client);
+    return (await host.offPeakCredentials())?.accountId;
+  };
+  const original = await bind({ id: "private-user-canary", name: "Before" });
+  expect(original).toBeTruthy();
+  expect(await bind({ name: "After", id: "private-user-canary" })).toBe(
+    original,
+  );
+  expect(await bind({ id: "another-user", name: "Before" })).not.toBe(original);
+});
+
+it("binds off-peak credentials when the sign-in saved no user_info", async () => {
+  const f = fixture("zai");
+  delete f.credentials["oauth:zai:user_info"];
+  const jwt = (sub: string) =>
+    "header." +
+    Buffer.from(JSON.stringify({ sub })).toString("base64url") +
+    ".sig";
+  const bind = async (token: string, planKey = "private-login-canary") => {
+    f.credentials.zcodejwttoken = token;
+    f.credentials["oauth:zai:access_token"] = planKey;
+    f.save();
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET: "test-secret",
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
+    );
+    hosts.push(host);
+    const credentials = await host.offPeakCredentials();
+    expect(credentials?.accountId).toMatch(/^[0-9a-f]{64}$/);
+    expect(credentials?.accountId).not.toContain(planKey);
+    expect(credentials?.accountId).not.toBe(token);
+    return credentials?.accountId;
+  };
+  const first = await bind(jwt("user-a"));
+  expect(await bind(jwt("user-a"))).toBe(first);
+  expect(await bind(jwt("user-b"))).not.toBe(first);
+  const byKey = await bind("not-a-jwt", "plan-key-a");
+  expect(await bind("not-a-jwt", "plan-key-a")).toBe(byKey);
+  expect(await bind("not-a-jwt", "plan-key-b")).not.toBe(byKey);
+  expect(byKey).not.toBe(first);
+});
+
+it.each([0o600, 0o644, 0o640])(
+  "applies the user-only rule to a ZCODE_CREDENTIAL_SECRET_FILE with mode %s",
+  async (mode) => {
+    if (mode !== 0o600 && process.platform === "win32") return;
+    const f = fixture("zai", "env");
+    const file = join(f.root, "explicit-secret");
+    writeFileSync(file, f.managedSecret, { mode: 0o600 });
+    chmodSync(file, mode);
+    const host = new CodingPlanHost(
+      {
+        command: "unused",
+        args: [],
+        env: {
+          ZCODE_DATA_BASE_DIR: f.root,
+          ZCODE_CREDENTIAL_SECRET_FILE: file,
+          ZCODE_APP_VERSION: "3.15.1",
+          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: f.builtin,
+        },
+      },
+      {
+        fetch: f.fetcher as typeof fetch,
+        readOsSecret: f.readOsSecret,
+        now: f.now,
+      },
+    );
+    hosts.push(host);
+    if (mode === 0o600) {
+      await host.initialize(f.client);
+      expect(host.planLabel).toBe("GLM Coding Plan");
+    } else {
+      await expect(host.initialize(f.client)).rejects.toThrow(
+        "readable by this user only",
+      );
+      expect(f.fetcher).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each(["session", "provider", "model", "scope", "mode", "unscoped-retry"])(
   "denies mismatched %s without releasing credentials",
@@ -494,9 +654,13 @@ it("coalesces simultaneous token refreshes", async () => {
   expect(f.fetcher).toHaveBeenCalledTimes(8);
 });
 
-it.each(["zai", "bigmodel"] as const)(
-  "maps %s quota windows with the short-lived project token",
-  async (family) => {
+it.each([
+  ["zai", "TOKENS_LIMIT"],
+  ["bigmodel", "TOKENS_LIMIT"],
+  ["zai", "CREDIT_LIMIT"],
+] as const)(
+  "maps %s %s quota windows with the short-lived project token",
+  async (family, type) => {
     const f = fixture(family);
     f.intercept((path) => {
       if (!path.endsWith("quota/limit")) return undefined;
@@ -506,22 +670,22 @@ it.each(["zai", "bigmodel"] as const)(
           level: "pro",
           limits: [
             {
-              type: "TOKENS_LIMIT",
+              type,
               unit: 3,
               number: 5,
               percentage: 41.5,
               nextResetTime: 1_800_000_000_000 + 3_600_000,
             },
             {
-              type: "TOKENS_LIMIT",
+              type,
               unit: 6,
               percentage: 12,
               nextResetTime: 1_800_000_000_000 + 86_400_000,
             },
             { type: "TIME_LIMIT", unit: 5, number: 1, percentage: 7 },
-            { type: "TOKENS_LIMIT", unit: 9, percentage: 50 },
-            { type: "TOKENS_LIMIT", unit: 6, percentage: 120 },
-            { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 99 },
+            { type, unit: 9, percentage: 50 },
+            { type, unit: 6, percentage: 120 },
+            { type, unit: 3, number: 5, percentage: 99 },
           ],
         },
       };

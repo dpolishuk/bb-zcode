@@ -1,5 +1,120 @@
 # Knowledge log
 
+## 2026-12-29 (PR #19 review: unsent off-peak prompts during shutdown)
+
+- **Fixed** failure strikes for idle-time tasks when closing the bridge
+  rejected a pending `session/resume` or another step before the native
+  prompt request. Such tasks return to the queue, including those already
+  marked running; cancelled tasks are not restored. Failures after the
+  prompt request started and ordinary failures with an open bridge are
+  unchanged.
+
+## 2026-12-29 (PR #19 review: shutdown and recoverable off-peak tasks)
+
+- **Fixed** dispatch continuing after the bridge closed during a credential
+  read: the scheduler stops claiming tasks, construction checks for closure
+  before starting a ZCode child, and an unsent task releases its claim.
+- **Changed** dispatch of a bound idle-time task when credentials are missing
+  or cannot be read: the task stays queued with backoff and no failure
+  strike. Unbound tasks keep the previous permanent failure.
+- **Fixed** orphan replacement tickets: cleanup settles them only under the
+  issuing account and stores unsettled orphans for a later retry.
+- **Fixed** the replacement-ticket test so it reaches the post-take account
+  comparison.
+
+## 2026-12-28 (PR #19 review round 5)
+
+- **Fixed** dispatch slots being held by ready tasks whose account is not
+  signed in. Those tasks are skipped before a slot is claimed, so later
+  ready tasks for the current account can still dispatch. The tasks stay
+  queued until their creating account returns.
+- **Fixed** bundle plist lookup so backslashes are treated as separators
+  only on Windows. A literal backslash in a POSIX directory name no longer
+  points the lookup at a different path.
+- **Fixed** `/zcode-offpeak` listing the store before it finished loading.
+
+## 2026-12-28 (PR #19 review round 4)
+
+- **Fixed** off-peak binding for a supported sign-in that saved no
+  `user_info`: the account id now falls back to a stable JWT user claim,
+  or to the plan key when the JWT has none. Only the hash is stored.
+- **Fixed** status polling and ticket settlement so the stored binding is
+  checked in the same credential read that sends the request. Bound tasks
+  are grouped by account before a status batch.
+- **Changed** dispatch of a ready bound task during a temporary account
+  switch: the task stays queued instead of failing permanently, and it
+  dispatches after the creating account returns.
+- **Fixed** tests that depended on the wall clock or on POSIX permission
+  bits and path separators, so they keep passing after the fixture token
+  expiry and on Windows.
+
+## 2026-12-28 (PR #19 review round 3)
+
+- **Fixed** off-peak account binding hashing the whole saved
+  `oauth:<family>:user_info` JSON: a profile edit or property-order change
+  for the same account produced a different binding and stopped or failed
+  existing tasks. The binding now uses the stable account id inside that
+  profile, and falls back to the saved text when no id is present.
+
+## 2026-12-28 (PR #19 review round 2)
+
+- **Fixed** launch version discovery for a relocated macOS bundle: the
+  plist beside the selected `ZCode.app` is read before cached versions, so
+  an older runtime cache no longer replaces that bundle's catalog.
+- **Changed** idle-time account binding: a task stores the account id
+  reported by the credential read that took its ticket, so the binding and
+  the ticket cannot come from different sign-ins. A failed credential read
+  fails ticket creation, so no unbound task is stored. Ticket replacement
+  passes the stored binding and refuses a ticket issued to another account.
+  A sync pass reads the current account once for all tasks.
+- **Fixed** `ZCODE_CREDENTIAL_SECRET_FILE` skipping the user-only permission
+  check applied to the default `credential-secret` file.
+
+## 2026-12-28 (PR #19 review: catalog version, off-peak account binding)
+
+- **Fixed** `resolveLaunch()` filling `ZCODE_APP_VERSION` from the runtime
+  cache when `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` was already set. The version
+  is now filled only when the launch picks the catalog, so an explicit
+  catalog keeps the version from the plist beside it.
+- **Added** account binding for idle-time tasks: creation stores a
+  non-secret `accountBinding` hash, and polling, settlement, ticket
+  replacement and dispatch refuse to act on a bound task under a different
+  Desktop account. See [off-peak protocol](contracts/off-peak-protocol.md).
+- **Clarified** the GLM Coding Pro quota observation in
+  [quota usage protocol](contracts/quota-usage-protocol.md): the
+  `usageWindows()` result is confirmed, while raw-response details
+  (`level`, `CREDIT_LIMIT` rows, no MCP row) are marked unverified.
+
+## 2026-12-28 (Linux managed secret store, credit-plan quota windows)
+
+- **Added** `enc:v2:env` support to `CodingPlanHost`. ZCode keys these values
+  with `SHA-256` of a managed secret (`ZCODE_CREDENTIAL_SECRET`,
+  `ZCODE_CREDENTIAL_SECRET_FILE`, or the user-only `credential-secret` beside
+  `credentials.json`), which is where a Linux desktop lands when it has no
+  keyring to bind to - a store the PR #17 keyring lookup never reads. The
+  reader keeps the first source whose fingerprint matches the value and
+  refuses a managed file other users could read. Recorded the derivation and
+  source order in [protocol contracts](contracts/protocol-contracts.md) and
+  the Ubuntu live verification in
+  [change verification](runbooks/change-verification.md).
+- **Fixed** quota windows missing on credit-metered plans. GLM Coding Pro
+  (`level: "pro"`) reports its 5-hour and weekly limits as `CREDIT_LIMIT`
+  rows; the mapping accepted only `TOKENS_LIMIT`, so `provider/usage`
+  returned a plan label without windows. Both types now match the same
+  unit/number identity. Updated the window table in
+  [quota usage protocol](contracts/quota-usage-protocol.md).
+- **Verified** live on Ubuntu 24.04 with ZCode Desktop 4.2.1 (CLI 0.18.4)
+  and bb 0.52.0 against GLM Coding Pro: managed-secret sign-in, project
+  token, and both windows (5-hour and weekly) with real reset timestamps.
+- **Fixed** bridge tests reaching the developer's real ZCode account. The
+  harness spread `process.env` into the bridge, so once the desktop sign-in
+  is readable (keychain, or the managed secret after the change above) the
+  real account host exchanged it for project tokens during `npm test`. The
+  harness now drops ambient `ZCODE_*` variables and points
+  `ZCODE_DATA_BASE_DIR` at an empty directory; a connection trace of
+  `tests/bridge.test.ts` went from one connection to the account API to
+  none.
+
 ## 2026-12-22 (context-budget variants opt-out)
 
 - **Added** `contextBudgetVariantsEnabled` plugin setting (default true).

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createDecipheriv, createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +12,54 @@ import { record, text } from "./protocol.js";
 
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+
+/**
+ * Stable account identifier inside the saved oauth:<family>:user_info.
+ * The profile JSON can change (display name, property order) while the
+ * account stays the same, so prefer its id. Unparseable or id-less values
+ * fall back to the saved text.
+ */
+function stableAccountIdentity(identity: string): string {
+  try {
+    const parsed: unknown = JSON.parse(identity);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const profile = parsed as Record<string, unknown>;
+      for (const key of ["id", "user_id", "userId", "uid"]) {
+        const value = profile[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+        if (typeof value === "number" && Number.isFinite(value))
+          return String(value);
+      }
+    }
+  } catch {
+    /* not JSON: use the saved text */
+  }
+  return identity.trim();
+}
+
+/** Stable user id claim inside a JWT payload, if the token carries one. */
+function jwtAccountIdentity(jwt: string): string | undefined {
+  const payload = jwt.split(".")[1];
+  if (!payload) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return undefined;
+    const claims = parsed as Record<string, unknown>;
+    for (const key of ["sub", "user_id", "userId", "uid", "id"]) {
+      const value = claims[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+      if (typeof value === "number" && Number.isFinite(value))
+        return String(value);
+    }
+  } catch {
+    /* not a JWT payload */
+  }
+  return undefined;
+}
+
 const origins = { zai: "https://api.z.ai", bigmodel: "https://bigmodel.cn" };
 const accessSchema = z.object({
   type: z.literal("zhipu-account"),
@@ -38,6 +86,8 @@ type Login = {
   token: string;
   fingerprint: string;
   zcodeJwt?: string;
+  /** Saved oauth:<family>:user_info, the stable account identity. */
+  identity: string;
 };
 type Material = { token: string; apiKeyId: string; expires: number };
 
@@ -128,6 +178,83 @@ async function readOsCredentialSecret(credentialsPath: string) {
   }
 }
 
+/** First 24 hex digits of a v2 key's SHA-256, as embedded in `enc:v2:` values. */
+const keyFingerprint = (key: Buffer) =>
+  createHash("sha256").update(key).digest("hex").slice(0, 24);
+
+/** Decrypts a v1/v2 payload: `<iv>.<tag>.<data>` in base64url (AES-256-GCM). */
+function openCredential(key: Buffer, payload: string): string {
+  const [iv, tag, ciphertext] = payload
+    .split(".")
+    .map((part) => Buffer.from(part, "base64url"));
+  if (iv.length !== 12 || tag.length !== 16) throw new Error();
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([
+    decipher.update(ciphertext),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
+/**
+ * The 32-byte key of an `enc:v2:env:` value. ZCode derives it from a managed
+ * secret instead of an OS credential store: `ZCODE_CREDENTIAL_SECRET`, else
+ * `ZCODE_CREDENTIAL_SECRET_FILE`, else a user-only `credential-secret` beside
+ * credentials.json - where a desktop lands when it has no keyring to bind to.
+ * The value embeds the key fingerprint, so the first source that reproduces
+ * it is the one ZCode used.
+ */
+async function readManagedCredentialKey(
+  credentialsPath: string,
+  fingerprint: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Buffer> {
+  const managed = join(dirname(credentialsPath), "credential-secret");
+  const sources: Array<() => Promise<string | undefined>> = [
+    async () => env.ZCODE_CREDENTIAL_SECRET,
+    async () => {
+      const file = env.ZCODE_CREDENTIAL_SECRET_FILE;
+      if (!file) return undefined;
+      const info = await stat(file).catch(() => undefined);
+      if (!info?.isFile()) return undefined;
+      // Same user-only rule as the default credential-secret file.
+      if (platform() !== "win32" && (info.mode & 0o77) !== 0)
+        throw failure(
+          "cannot read the desktop sign-in: ZCode's credential-secret file must be readable by this user only.",
+        );
+      return readFile(file, "utf8");
+    },
+    async () => {
+      const info = await stat(managed).catch(() => undefined);
+      if (!info?.isFile()) return undefined;
+      // ZCode refuses a managed secret that other users could read.
+      if (platform() !== "win32" && (info.mode & 0o77) !== 0)
+        throw failure(
+          "cannot read the desktop sign-in: ZCode's credential-secret file must be readable by this user only.",
+        );
+      return readFile(managed, "utf8");
+    },
+  ];
+  for (const source of sources) {
+    let secret: string | undefined;
+    try {
+      secret = await source();
+    } catch (error) {
+      if (error instanceof AccountError) throw error;
+      continue;
+    }
+    if (secret === undefined) continue;
+    // The bounds ZCode accepts for a managed secret.
+    const size = Buffer.byteLength(secret, "utf8");
+    if (size < 32 || size > 4096) continue;
+    const key = createHash("sha256").update(secret).digest();
+    if (keyFingerprint(key) === fingerprint) return key;
+  }
+  throw failure(
+    "cannot decrypt desktop sign-in. Reconnect Coding Plan in ZCode.",
+  );
+}
+
 export interface AccountHost {
   initialize(client: ZCodeConnection): Promise<void>;
   authorize(raw: unknown, sessionId: string): Promise<unknown>;
@@ -152,18 +279,30 @@ export interface UsageWindow {
 }
 
 // Upstream dashboard matching rules (docs/coding-plan-quota-remaining-api.md):
-// TOKENS_LIMIT/unit 3/number 5 is the 5-hour window, TOKENS_LIMIT/unit 6 the
-// weekly window, TIME_LIMIT/unit 5/number 1 the MCP time window. The order
-// fixes the panel display order independently of the response array.
+// unit 3/number 5 is the 5-hour window and unit 6 the weekly window, reported
+// as TOKENS_LIMIT by token-metered plans and as CREDIT_LIMIT by credit-metered
+// plans such as GLM Coding Pro; TIME_LIMIT/unit 5/number 1 is the MCP time
+// window. The order fixes the panel display order independently of the
+// response array.
 const quotaWindowRules: readonly {
   label: string;
-  type: string;
+  types: readonly string[];
   unit: number;
   number: number | null;
 }[] = [
-  { label: "5-hour window", type: "TOKENS_LIMIT", unit: 3, number: 5 },
-  { label: "Weekly window", type: "TOKENS_LIMIT", unit: 6, number: null },
-  { label: "MCP quota", type: "TIME_LIMIT", unit: 5, number: 1 },
+  {
+    label: "5-hour window",
+    types: ["TOKENS_LIMIT", "CREDIT_LIMIT"],
+    unit: 3,
+    number: 5,
+  },
+  {
+    label: "Weekly window",
+    types: ["TOKENS_LIMIT", "CREDIT_LIMIT"],
+    unit: 6,
+    number: null,
+  },
+  { label: "MCP quota", types: ["TIME_LIMIT"], unit: 5, number: 1 },
 ];
 
 const quotaNumber = (value: unknown): number | undefined =>
@@ -180,7 +319,7 @@ export function quotaWindows(limits: unknown, now: number): UsageWindow[] {
     .map((rule) => {
       const limit = rows.find(
         (row) =>
-          text(row.type) === rule.type &&
+          rule.types.includes(text(row.type)) &&
           row.unit === rule.unit &&
           (rule.number === null || row.number === rule.number) &&
           (quotaNumber(row.percentage) ?? -1) >= 0 &&
@@ -248,22 +387,29 @@ export class CodingPlanHost implements AccountHost {
             await this.readOsSecret(credentialsPath),
             "base64url",
           );
-          if (
-            secret.length !== 32 ||
-            createHash("sha256").update(secret).digest("hex").slice(0, 24) !==
-              fingerprint
-          )
+          if (secret.length !== 32 || keyFingerprint(secret) !== fingerprint)
             throw new Error();
-          const [iv, tag, ciphertext] = payload
-            .split(".")
-            .map((part) => Buffer.from(part, "base64url"));
-          if (iv.length !== 12 || tag.length !== 16) throw new Error();
-          const decipher = createDecipheriv("aes-256-gcm", secret, iv);
-          decipher.setAuthTag(tag);
-          return Buffer.concat([
-            decipher.update(ciphertext),
-            decipher.final(),
-          ]).toString("utf8");
+          return openCredential(secret, payload);
+        } catch (error) {
+          if (error instanceof AccountError) throw error;
+          throw failure(
+            "cannot decrypt desktop sign-in. Reconnect Coding Plan in ZCode.",
+          );
+        }
+      }
+      if (value.startsWith("enc:v2:env:")) {
+        try {
+          const [fingerprint, payload] = value
+            .slice("enc:v2:env:".length)
+            .split(":");
+          return openCredential(
+            await readManagedCredentialKey(
+              credentialsPath,
+              fingerprint,
+              this.launch.env,
+            ),
+            payload,
+          );
         } catch (error) {
           if (error instanceof AccountError) throw error;
           throw failure(
@@ -325,6 +471,7 @@ export class CodingPlanHost implements AccountHost {
       token,
       fingerprint: hash(JSON.stringify([family, token, identity, zcodeJwt])),
       zcodeJwt: zcodeJwt || undefined,
+      identity,
     };
   }
 
@@ -344,15 +491,34 @@ export class CodingPlanHost implements AccountHost {
    * which readLogin already enforces.
    */
   async offPeakCredentials(): Promise<
-    | { jwt: string; codingPlanApiKey: string; family: "zai" | "bigmodel" }
+    | {
+        jwt: string;
+        codingPlanApiKey: string;
+        family: "zai" | "bigmodel";
+        /** Non-secret account id derived from the signed-in account. */
+        accountId?: string;
+      }
     | undefined
   > {
     const login = (await this.readLogin()) ?? this.login;
     if (!login?.zcodeJwt || !login.token) return undefined;
+    // Hash of the family and the stable account id only: stable across token
+    // refreshes and profile edits, different for another account, and
+    // reveals no secret.
+    // A supported sign-in without saved user_info still binds: use the JWT's
+    // stable user id, or the plan key when the JWT has no id claim. Only the
+    // hash is stored, never the token or key.
+    const identity = login.identity.trim()
+      ? stableAccountIdentity(login.identity)
+      : (jwtAccountIdentity(login.zcodeJwt) ?? login.token);
+    const accountId = hash(
+      JSON.stringify(["offpeak-account", login.family, identity]),
+    );
     return {
       jwt: login.zcodeJwt,
       codingPlanApiKey: login.token,
       family: login.family,
+      ...(accountId ? { accountId } : {}),
     };
   }
 
