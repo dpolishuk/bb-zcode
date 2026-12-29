@@ -401,6 +401,7 @@ function offPeakHarness(
     id: string | undefined;
     intercept?: () => Promise<"throw" | "missing" | undefined>;
   },
+  nativeHook?: (method: string, p: Record<string, unknown>) => Promise<void>,
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "bb-zcode-offpeak-bridge-"));
   const messages: Record<string, unknown>[] = [];
@@ -457,10 +458,17 @@ function offPeakHarness(
           backgroundJobs: backgroundJob() ? [backgroundJob()] : [],
         },
       });
+      let rejectOnClose: ((error: Error) => void) | undefined;
+      const closedConnection = new Promise<never>((_resolve, reject) => {
+        rejectOnClose = reject;
+      });
+      closedConnection.catch(() => undefined);
       return {
         async request(method: string, raw: unknown) {
           const p = record(raw);
           calls.push({ method, params: p });
+          if (nativeHook)
+            await Promise.race([nativeHook(method, p), closedConnection]);
           if (method === "session/create") {
             nativeId = `native-${++serial}`;
             native.set(nativeId, { cb });
@@ -524,6 +532,7 @@ function offPeakHarness(
         },
         async close() {
           if (nativeId) native.get(nativeId)!.closed = true;
+          rejectOnClose?.(new Error("ZCode connection closed."));
         },
       };
     },
@@ -2165,4 +2174,166 @@ it("retains an orphan replacement ticket until its issuing account returns", asy
   await restarted.syncCycle();
   expect([...restartedClient.settled].sort()).toEqual(["ticket-1", "ticket-2"]);
   expect((await restarted.find(id))?.pendingOrphanTickets).toBeUndefined();
+});
+
+it.each([
+  "session/resume",
+  "session/setMode",
+  "session/send",
+  "cancel during session/resume",
+  "cancel during session/setMode",
+  "ordinary session/resume failure",
+] as const)("preserves the idle-time task outcome for %s", async (scenario) => {
+  process.env.BB_BRIDGE_DIR = dir;
+  const cancel = scenario.startsWith("cancel");
+  const ordinary = scenario === "ordinary session/resume failure";
+  const target = cancel
+    ? scenario.slice("cancel during ".length)
+    : ordinary
+      ? "session/resume"
+      : scenario;
+  const cold = target === "session/resume";
+  let armed = false;
+  let reached = false;
+  const readStore = () =>
+    JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8")) as {
+      tasks: Array<Record<string, unknown>>;
+    };
+  const hook = async (method: string, p: Record<string, unknown>) => {
+    if (!armed || method !== target || p.sessionId !== "native-1") return;
+    reached = true;
+    if (ordinary) throw new Error("ordinary resume failure");
+    await new Promise<void>(() => undefined);
+  };
+  const h = offPeakHarness(dir, "done", "ok", false, undefined, hook);
+  try {
+    await h.rpc("thread/start", {
+      threadId: "thread",
+      cwd: h.cwd,
+      options: offPeakOptions,
+      instructionMode: "replace",
+    });
+    if (cancel)
+      await h.rpc("thread/start", {
+        threadId: "other",
+        cwd: h.cwd,
+        options: offPeakOptions,
+        instructionMode: "replace",
+      });
+    armed = true;
+    const created = record(
+      await h.native.get("native-1")!.cb!.request("offPeak/create", {
+        title: "Nightly",
+        prompt: "Do the nightly work",
+        model: "glm-4.7",
+        ...(target === "session/setMode" ? {} : { permissionMode: "yolo" }),
+      }),
+    );
+    expect(created.ok).toBe(true);
+    if (cold)
+      await h.rpc("thread/stop", {
+        threadId: "thread",
+        providerThreadId: "native-1",
+        intent: "release",
+        activeTurnId: null,
+      });
+    await h.until(() => reached);
+    const id = String(readStore().tasks[0].offPeakTaskId);
+    if (cancel) {
+      await h.rpc("turn/start", {
+        threadId: "other",
+        providerThreadId: "native-2",
+        input: [
+          {
+            type: "text",
+            text: "/zcode-offpeak-cancel " + id,
+            mentions: [],
+          },
+        ],
+        options: offPeakOptions,
+        clientRequestId: "creq_abcdefghij",
+      });
+      await h.until(() => readStore().tasks[0]?.status === "cancelled");
+    }
+    if (!ordinary) await h.bridge.close();
+    const failed = ordinary || target === "session/send";
+    if (failed)
+      await h.until(
+        () => Number(readStore().tasks[0]?.transientFailures ?? 0) > 0,
+      );
+    else if (!cancel)
+      await h.until(() => readStore().tasks[0]?.status === "queued");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Check the durable state before another bridge starts: restart recovery
+    // would itself turn a stranded running task back into a queued one.
+    const stored = readStore().tasks[0];
+    expect(stored.status).toBe(cancel ? "cancelled" : "queued");
+    if (target === "session/send") {
+      // The prompt may already have reached ZCode: keep recording a failure.
+      expect(Number(stored.transientFailures ?? 0)).toBeGreaterThan(0);
+      expect(stored.nextDispatchAt).toEqual(expect.any(Number));
+    } else expect(stored.transientFailures ?? 0).toBe(failed ? 1 : 0);
+    const sends = h.calls.filter(
+      (c) =>
+        c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+    );
+    expect(sends).toHaveLength(target === "session/send" ? 1 : 0);
+    if (!failed) {
+      expect(stored.failureReason).toBeUndefined();
+      expect(stored.nextDispatchAt).toBeUndefined();
+    }
+  } finally {
+    await h.bridge.close();
+  }
+
+  if (!ordinary && !cancel && target === "session/resume") {
+    // Further shutdowns during resume must still not exhaust the three
+    // failure strikes. The next bridge then sends the original prompt.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      reached = false;
+      const next = offPeakHarness(dir, "done", "ok", false, undefined, hook);
+      try {
+        await next.rpc("thread/resume", {
+          threadId: "other",
+          cwd: next.cwd,
+          providerThreadId: "native-9",
+          options: offPeakOptions,
+          instructionMode: "replace",
+          dynamicTools: [],
+        });
+        await next.until(() => reached);
+        await next.bridge.close();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(readStore().tasks[0].status).toBe("queued");
+        expect(readStore().tasks[0].transientFailures ?? 0).toBe(0);
+      } finally {
+        await next.bridge.close();
+      }
+    }
+    const last = offPeakHarness(dir);
+    try {
+      await last.rpc("thread/resume", {
+        threadId: "other",
+        cwd: last.cwd,
+        providerThreadId: "native-9",
+        options: offPeakOptions,
+        instructionMode: "replace",
+        dynamicTools: [],
+      });
+      await last.until(() =>
+        last.calls.some(
+          (c) =>
+            c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+        ),
+      );
+      const sent = last.calls.find(
+        (c) =>
+          c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+      )!;
+      expect(sent.params.offPeakRunType).toBe("init");
+      expect(sent.params.content).toContain("Do the nightly work");
+    } finally {
+      await last.bridge.close();
+    }
+  }
 });

@@ -1003,6 +1003,25 @@ export function createOffPeakService(options: {
   }
 
   /**
+   * The bridge closed before the prompt was sent. Return the task to the
+   * queue without a failure strike; terminal tasks, including cancelled
+   * ones, stay as they are.
+   */
+  async function requeueUnsent(id: string): Promise<void> {
+    try {
+      const current = await find(id);
+      if (current?.status === "running")
+        await mutate(id, (t) =>
+          t.status === "running"
+            ? { ...t, status: "queued", updatedAt: now().getTime() }
+            : t,
+        );
+    } finally {
+      dispatching.delete(id);
+    }
+  }
+
+  /**
    * The native side accepted the prompt: from here a crash recovers as a
    * queued continuation (ranOnce stays true), never a fresh re-run.
    * Returns false when the durable admission record could not be written
@@ -1200,6 +1219,7 @@ export function createOffPeakService(options: {
     beginRun,
     deferRun,
     retryRun,
+    requeueUnsent,
     markRunning,
     markAdmitted,
     completeRun,

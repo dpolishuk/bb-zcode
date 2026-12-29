@@ -1,5 +1,14 @@
 # Knowledge log
 
+## 2026-12-29 (PR #19 review: unsent off-peak prompts during shutdown)
+
+- **Fixed** failure strikes for idle-time tasks when closing the bridge
+  rejected a pending `session/resume` or another step before the native
+  prompt request. Such tasks return to the queue, including those already
+  marked running; cancelled tasks are not restored. Failures after the
+  prompt request started and ordinary failures with an open bridge are
+  unchanged.
+
 ## 2026-12-29 (PR #19 review: shutdown and recoverable off-peak tasks)
 
 - **Fixed** dispatch continuing after the bridge closed during a credential

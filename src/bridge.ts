@@ -140,6 +140,8 @@ type Session = {
   dispatchingAutomationId?: string;
   /** Set while an idle-time-task turn runs; settle() reports the outcome. */
   dispatchingOffPeakId?: string;
+  /** True until the native request carrying the idle-time prompt starts. */
+  dispatchingOffPeakPreSend?: boolean;
   /** The ticket the dispatched execution runs on; settles expiry outcomes. */
   dispatchingOffPeakTicketId?: string;
   /** True when the dispatcher constructed this session and owns its release. */
@@ -693,6 +695,11 @@ export function createBridge(
     if (session.dispatchingOffPeakId) {
       const id = session.dispatchingOffPeakId;
       session.dispatchingOffPeakId = undefined;
+      const unsentOnClose =
+        closed &&
+        session.dispatchingOffPeakPreSend === true &&
+        status !== "completed";
+      session.dispatchingOffPeakPreSend = false;
       // 3102 (ticket expired) requeues for continuation; everything else is
       // a terminal outcome. Only failed turns can carry the provider code -
       // a successful reply that merely mentions 3102 must complete the task,
@@ -702,20 +709,23 @@ export function createBridge(
       const expired = status !== "completed" && /\b3102\b/.test(response ?? "");
       const executionTicket = session.dispatchingOffPeakTicketId;
       session.dispatchingOffPeakTicketId = undefined;
-      void offpeak
-        ?.completeRun(
-          id,
-          expired
-            ? "ticketExpired"
-            : status === "completed"
-              ? "completed"
-              : "failed",
-          expired ? "execution window expired" : undefined,
-          expired && executionTicket
-            ? { expiredTicketId: executionTicket }
-            : undefined,
-        )
-        .catch(() => undefined);
+      if (unsentOnClose) {
+        void offpeak?.requeueUnsent(id).catch(() => undefined);
+      } else
+        void offpeak
+          ?.completeRun(
+            id,
+            expired
+              ? "ticketExpired"
+              : status === "completed"
+                ? "completed"
+                : "failed",
+            expired ? "execution window expired" : undefined,
+            expired && executionTicket
+              ? { expiredTicketId: executionTicket }
+              : undefined,
+          )
+          .catch(() => undefined);
       // The concurrency slot guards active executions: release it only now
       // that the turn has settled.
       offPeakDispatching.delete(id);
@@ -1908,6 +1918,7 @@ export function createBridge(
           };
     let session = existing;
     let owned = false;
+    let promptAttempted = false;
     try {
       if (!session) {
         session = await construct(
@@ -1942,6 +1953,8 @@ export function createBridge(
       }
       session.dispatchingOffPeakId = id;
       session.dispatchingOffPeakTicketId = task.serverTicketId;
+      session.dispatchingOffPeakPreSend = true;
+      if (closed) throw new BridgeClosedError();
       const executionId = `${id}:${task.ranOnce ? "resume" : "init"}:${randomUUID()}`;
       await send(
         session,
@@ -1956,6 +1969,11 @@ export function createBridge(
         undefined,
         undefined,
         {
+          beforePrompt: () => {
+            if (closed) throw new BridgeClosedError();
+            promptAttempted = true;
+            if (session) session.dispatchingOffPeakPreSend = false;
+          },
           offPeakTaskId: id,
           offPeakRunType: task.ranOnce ? "resume" : "init",
           modelSelection: {
@@ -2012,10 +2030,13 @@ export function createBridge(
         failure instanceof Error ? failure.message : String(failure);
       if (owned && session)
         await release(session, true, false).catch(() => undefined);
-      if (failure instanceof BridgeClosedError) {
+      if (
+        !promptAttempted &&
+        (closed || failure instanceof BridgeClosedError)
+      ) {
         // No prompt was sent. Leave the task queued for the next bridge
         // without recording a failure strike.
-        offpeak.retryRun(id);
+        await offpeak.requeueUnsent(id).catch(() => undefined);
         offPeakDispatching.delete(id);
         return;
       }
@@ -2302,6 +2323,7 @@ export function createBridge(
       modelExecution: Record<string, unknown>;
       offPeakTaskId: string;
       offPeakRunType: "init" | "resume";
+      beforePrompt?: () => void;
     },
   ) {
     if (
@@ -2426,6 +2448,7 @@ export function createBridge(
         modelSelection?.providerId.startsWith("account:")
       )
         throw new Error(session.accountError);
+      offPeakExecution?.beforePrompt?.();
       const response = record(
         await session.client.request(
           compact ? "session/compact" : "session/send",

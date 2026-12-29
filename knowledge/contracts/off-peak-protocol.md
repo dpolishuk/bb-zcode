@@ -153,8 +153,13 @@ interrupted `running` rows as queued continuations.
   issued it. Settlement passes that account, and a failed settlement is
   retried on later sync passes, including after a restart.
 - Bridge shutdown: closing the bridge stops claiming idle-time tasks and
-  prevents a new ZCode child from starting. A dispatch that has not sent its
-  prompt releases its claim and leaves the task queued.
+  prevents a new ZCode child from starting. If the bridge closes before the
+  native `session/send` request starts, any resulting dispatch error releases
+  the claim and returns the task to the queue without a failure strike. This
+  includes pending session startup (`session/resume`) and preparation inside
+  `send()`, such as changing the permission mode. Cancelled tasks remain
+  cancelled. Errors while the bridge is open, and errors after the native
+  prompt request started, keep their existing failure behavior.
 - Out of scope v1: standalone `init` tasks (ours are always session-bound),
   pause/continue, BigModel Team identity headers, client/configs
   gray-release check, native mock gateway (tests inject a fake client).
