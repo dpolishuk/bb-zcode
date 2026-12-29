@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.18.1 — 2026-12-29
 
-- Keep long threads alive. Snapshot replies (`session/resume`,
+- Keep long threads alive (#21). Snapshot replies (`session/resume`,
   `session/setMode`, `session/read`) carry the whole native history, and the
   reader's 8 MiB limit killed the session on every snapshot reply once a
   thread crossed it (observed at 8.5 MiB after one day of heavy use as
