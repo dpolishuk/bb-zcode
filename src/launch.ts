@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, accessSync, constants, readFileSync } from "node:fs";
+import {
+  existsSync,
+  accessSync,
+  constants,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -33,29 +39,28 @@ function onPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
   }
 }
 
-function runtimeCatalog(executable: string, env: NodeJS.ProcessEnv) {
-  const bundle = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
-  let version = env.ZCODE_APP_VERSION?.trim();
-  if (!version && executable === bundle) {
-    try {
-      version = readFileSync(
-        "/Applications/ZCode.app/Contents/Info.plist",
-        "utf8",
-      ).match(
-        /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/,
-      )?.[1];
-    } catch {
-      return undefined;
-    }
-  }
-  if (!version) return undefined;
-  const platform = `${process.platform === "win32" ? "windows" : process.platform}-${
+function runtimePlatform(): string {
+  return `${process.platform === "win32" ? "windows" : process.platform}-${
     process.arch === "arm64"
       ? "aarch64"
       : process.arch === "x64"
         ? "x86_64"
         : process.arch
   }`;
+}
+
+function runtimeRoot(env: NodeJS.ProcessEnv): string {
+  return join(
+    env.ZCODE_DATA_BASE_DIR || env.HOME || homedir(),
+    ".zcode",
+    "v2",
+    "runtime",
+    "provider",
+    runtimePlatform(),
+  );
+}
+
+function endpointDir(env: NodeJS.ProcessEnv): string | undefined {
   let origin: string;
   try {
     origin = new URL(
@@ -64,20 +69,124 @@ function runtimeCatalog(executable: string, env: NodeJS.ProcessEnv) {
   } catch {
     return undefined;
   }
-  const endpoint = `endpoint-${createHash("sha256").update(origin).digest("hex").slice(0, 32)}`;
-  const catalog = join(
-    env.ZCODE_DATA_BASE_DIR || env.HOME || homedir(),
-    ".zcode",
-    "v2",
-    "runtime",
-    "provider",
-    platform,
-    version,
-    endpoint,
-    "zcode-builtin.json",
-  );
-  return existsSync(catalog) ? { path: catalog, version } : undefined;
+  return `endpoint-${createHash("sha256").update(origin).digest("hex").slice(0, 32)}`;
 }
+
+function prereleaseOf(version: string): string[] {
+  const dash = version.indexOf("-");
+  return dash < 0 ? [] : version.slice(dash + 1).split(".");
+}
+
+/** Ascending semver-style order: a release outranks its own prereleases. */
+function comparePrerelease(left: string[], right: string[]): number {
+  if (!left.length || !right.length)
+    return left.length ? -1 : right.length ? 1 : 0;
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const l = left[i];
+    const r = right[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    if (l === r) continue;
+    const ln = /^\d+$/.test(l);
+    const rn = /^\d+$/.test(r);
+    if (ln && rn) return Number(l) - Number(r);
+    if (ln !== rn) return ln ? -1 : 1;
+    return l < r ? -1 : 1;
+  }
+  return 0;
+}
+
+function newestFirst(a: string, b: string): number {
+  const left = a.split("-")[0].split(".");
+  const right = b.split("-")[0].split(".");
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const order = Number(right[i] ?? 0) - Number(left[i] ?? 0);
+    if (order !== 0) return order;
+  }
+  return comparePrerelease(prereleaseOf(b), prereleaseOf(a));
+}
+
+/** Desktop versions ZCode left in its runtime cache, newest first. */
+function runtimeVersions(env: NodeJS.ProcessEnv): string[] {
+  try {
+    return readdirSync(runtimeRoot(env))
+      .filter((entry) => /^\d+(\.\d+)*(-[0-9A-Za-z.]+)?$/.test(entry))
+      .sort(newestFirst);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The desktop reports its version to the account service. macOS keeps it in
+ * the app bundle; elsewhere the runtime cache names the versions that ran, so
+ * the newest cached one is the installed desktop.
+ */
+function desktopVersion(
+  env: NodeJS.ProcessEnv,
+  executable: string,
+): string | undefined {
+  const configured = env.ZCODE_APP_VERSION?.trim();
+  if (configured) return configured;
+  if (process.platform === "darwin" && executable === bundle) {
+    try {
+      return readFileSync(
+        "/Applications/ZCode.app/Contents/Info.plist",
+        "utf8",
+      ).match(
+        /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/,
+      )?.[1];
+    } catch {
+      /* runtime cache below */
+    }
+  }
+  return runtimeVersions(env)[0];
+}
+
+/**
+ * Whether the desktop version is stated by the host rather than guessed from
+ * the runtime cache: ZCODE_APP_VERSION, or a readable macOS app bundle plist.
+ */
+function desktopVersionIsKnown(
+  env: NodeJS.ProcessEnv,
+  executable: string,
+): boolean {
+  if (env.ZCODE_APP_VERSION?.trim()) return true;
+  if (process.platform === "darwin" && executable === bundle) {
+    try {
+      accessSync("/Applications/ZCode.app/Contents/Info.plist", constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function runtimeCatalog(env: NodeJS.ProcessEnv, executable: string) {
+  const endpoint = endpointDir(env);
+  if (!endpoint) return undefined;
+  // A known desktop version only trusts its own cache; a catalog cached by an
+  // older desktop must not replace the current app-bundled JSON. Only when the
+  // version is unknown does the newest cached catalog stand in for it.
+  const known = desktopVersionIsKnown(env, executable);
+  const version = known ? desktopVersion(env, executable) : undefined;
+  const candidates = known ? (version ? [version] : []) : runtimeVersions(env);
+  for (const candidate of candidates) {
+    const path = join(
+      runtimeRoot(env),
+      candidate,
+      endpoint,
+      "zcode-builtin.json",
+    );
+    if (existsSync(path)) return { path, version: candidate };
+  }
+  return undefined;
+}
+
+const bundle = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
+const desktopCatalog =
+  "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json";
 
 export function resolveLaunch(
   raw: unknown = {},
@@ -85,7 +194,6 @@ export function resolveLaunch(
 ): LaunchSpec {
   const options = launchOptionsSchema.parse(raw ?? {});
   const explicit = options.executable.trim() || env.BB_ZCODE_EXECUTABLE?.trim();
-  const bundle = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
   const executable =
     explicit ||
     onPath("zcode", env) ||
@@ -103,15 +211,14 @@ export function resolveLaunch(
       dirname(executable),
       "../config/provider/zcode-builtin.json",
     );
+    const runtime = runtimeCatalog(childEnv, executable);
+    const version = runtime?.version ?? desktopVersion(childEnv, executable);
     if (!childEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
-      const runtime = runtimeCatalog(executable, childEnv);
       childEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE =
         runtime?.path ?? (existsSync(config) ? config : undefined);
-      if (runtime) childEnv.ZCODE_APP_VERSION ||= runtime.version;
     }
+    if (version) childEnv.ZCODE_APP_VERSION ||= version;
   }
-  const desktopCatalog =
-    "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json";
   if (
     process.platform === "darwin" &&
     !explicit &&
