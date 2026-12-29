@@ -78,6 +78,23 @@ snapshots.
   carry **no `jsonrpc` field** (bb's frames do) - `src/client.ts`.
 - The child is launched as `app-server --stdio --surface terminal`
   (`src/launch.ts`).
+- **Session snapshots grow with the thread.** `session/resume`,
+  `session/setMode` and `session/read` answer with the full session snapshot,
+  whose `messages` array is the whole native history. Observed 2026-12-29 on
+  CLI 0.18.4: 8,499,475 bytes for one thread (1,051 messages, 3,255 parts)
+  after a day of heavy use. `session/read` accepts `messageLimit` (and
+  `contentProfile: "index"`); `messageLimit: 1` keeps `session`, `settings`
+  and `projection` and answered with 5,757 bytes for the same thread.
+  `session/resume` and `session/setMode` reject the key with `-32602
+Invalid params … Unrecognized key "messageLimit"` before any handler runs:
+  a rejected bounded resume leaves nothing resumed and the plain resume right
+  after it succeeds. The bridge asks for `messageLimit: 1` first on each of
+  the three methods, remembers a rejection per kind and connection, and falls
+  back to the plain request (`src/snapshot.ts`). It never reads `messages`
+  from a snapshot. The reader accepts any frame below the ceiling in
+  [Hard bounds](../architecture/session-invariants.md#hard-bounds); the
+  former 8 MiB limit killed the session on every snapshot reply once a
+  thread crossed it.
 - v0.5.0 uses read-only v4 row queries (`v4/conversation/rowsRange`) and
   compare-and-swap commands for history management, while the legacy session
   stream remains **the only prompt lane** (`src/lifecycle.ts`). No full v4

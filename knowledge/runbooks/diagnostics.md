@@ -9,6 +9,8 @@ sources:
     resource: https://github.com/dpolishuk/bb-zcode/blob/3dc639de8e7926b2460059dcf20156950fc7f2d3/src/client.ts
   - title: src/launch.ts at 3dc639d
     resource: https://github.com/dpolishuk/bb-zcode/blob/3dc639de8e7926b2460059dcf20156950fc7f2d3/src/launch.ts
+  - title: src/snapshot.ts
+    resource: ../../src/snapshot.ts
   - title: src/lifecycle.ts at 3dc639d
     resource: https://github.com/dpolishuk/bb-zcode/blob/3dc639de8e7926b2460059dcf20156950fc7f2d3/src/lifecycle.ts
   - title: src/bridge.ts at 3dc639d
@@ -21,6 +23,9 @@ generated:
   by: zcode-agent/GLM-5.3
   at: 2026-10-20T11:15:00Z
 verified:
+  - by: zcode-agent/GLM-5.4
+    at: 2026-12-29T14:50:00Z
+    scope: frame-reader errors and large-session interpretation
   - by: zcode-agent/GLM-5.3
     at: 2026-10-20T11:15:00Z
 ---
@@ -36,19 +41,25 @@ runbook adds the code-level view for contributors.
 
 Error messages are stable search keys; each is produced by exactly one module:
 
-| Message / behavior                                                             | Produced by          | Meaning                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------ | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ZCode was not found. Install ZCode or set the plugin executable setting.`     | `src/launch.ts`      | Resolution order (setting → `BB_ZCODE_EXECUTABLE` → PATH → macOS bundle) found nothing                                                                                                         |
-| `Cannot launch ZCode: …` / `ZCode exited (signal/code)`                        | `src/client.ts`      | Child spawn failure or early exit; check executable and provider configuration                                                                                                                 |
-| `ZCode stdin closed.`                                                          | `src/client.ts`      | Child closed stdin while requests were pending                                                                                                                                                 |
-| `ZCode Coding Plan: cannot read the desktop configuration…`                    | `src/coding-plan.ts` | Desktop sign-in missing; open ZCode and sign in again                                                                                                                                          |
-| `The ZCode follow-up queue is full.`                                           | `src/bridge.ts`      | More than 32 pending follow-ups (bounded queue, by design)                                                                                                                                     |
-| `No ZCode session; start or resume the thread first.`                          | `src/bridge.ts`      | `turn/start`/`turn/steer` arrived after the ZCode process exited or the bridge worker restarted; carries `data.recovery` `restartRecommended` so bb restarts the bridge and resumes the thread |
-| `This ZCode CLI does not expose compatible v4 history controls. Update ZCode.` | `src/lifecycle.ts`   | v4 row query failed schema check; CLI too old or protocol changed                                                                                                                              |
-| `ZCode returned inconsistent history rows.`                                    | `src/lifecycle.ts`   | Rows not strictly descending / outside the requested range                                                                                                                                     |
-| `Invalid bb tool catalog: too many or duplicate tools.`                        | `src/tool-server.ts` | >256 tools or duplicate names                                                                                                                                                                  |
-| `bb skill roots must be absolute paths (maximum 128).`                         | `src/skills.ts`      | bb sent relative skill paths or too many roots                                                                                                                                                 |
-| Tool endpoint 401 / 404 / 405 / 413                                            | `src/tool-server.ts` | Bad bearer token or browser `Origin` / wrong path or inactive / non-POST / body >1 MiB                                                                                                         |
+| Message / behavior                                                                                                                                     | Produced by          | Meaning                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCode was not found. Install ZCode or set the plugin executable setting.`                                                                             | `src/launch.ts`      | Resolution order (setting → `BB_ZCODE_EXECUTABLE` → PATH → macOS bundle) found nothing                                                                                                                                                                                                                  |
+| `Cannot launch ZCode: …` / `ZCode exited (signal/code)`                                                                                                | `src/client.ts`      | Child spawn failure or early exit; check executable and provider configuration                                                                                                                                                                                                                          |
+| `ZCode stdin closed.`                                                                                                                                  | `src/client.ts`      | Child closed stdin while requests were pending                                                                                                                                                                                                                                                          |
+| `ZCode protocol frame exceeded the … bridge limit (…; at least … MiB received). Raise BB_ZCODE_MAX_FRAME_MIB (up to 511) or continue in a new thread.` | `src/client.ts`      | One frame passed the ceiling (256 MiB by default). Snapshot replies carry the whole native history, so this means the thread's session is too large for the bridge; a turn retry repeats the error. Before v0.18.1 the same condition surfaced at 8 MiB as `Invalid or oversized ZCode protocol frame.` |
+| `BB_ZCODE_MAX_FRAME_MIB must be a whole number from 8 to 511; got "…".`                                                                                | `src/client.ts`      | The override is not an integer in range; every session start fails until it is fixed                                                                                                                                                                                                                    |
+| `ZCode sent a malformed protocol frame (invalid JSON).`                                                                                                | `src/client.ts`      | The child wrote a line that is not JSON; check the executable and its output                                                                                                                                                                                                                            |
+| `ZCode sent an invalid protocol frame (unexpected shape).`                                                                                             | `src/client.ts`      | A frame parsed but is not a request, reply or notification (for example an `error` whose `code` is not a number)                                                                                                                                                                                        |
+| `ZCode sent a protocol frame without a method or an id.`                                                                                               | `src/client.ts`      | A frame with neither a method nor an id; the protocol defines no such message                                                                                                                                                                                                                           |
+| `The bridge failed to handle a ZCode … notification: …`                                                                                                | `src/client.ts`      | A notification handler threw; the message names the method and the handler error. The connection is closed because its state is unknown                                                                                                                                                                 |
+| `ZCode Coding Plan: cannot read the desktop configuration…`                                                                                            | `src/coding-plan.ts` | Desktop sign-in missing; open ZCode and sign in again                                                                                                                                                                                                                                                   |
+| `The ZCode follow-up queue is full.`                                                                                                                   | `src/bridge.ts`      | More than 32 pending follow-ups (bounded queue, by design)                                                                                                                                                                                                                                              |
+| `No ZCode session; start or resume the thread first.`                                                                                                  | `src/bridge.ts`      | `turn/start`/`turn/steer` arrived after the ZCode process exited or the bridge worker restarted; carries `data.recovery` `restartRecommended` so bb restarts the bridge and resumes the thread                                                                                                          |
+| `This ZCode CLI does not expose compatible v4 history controls. Update ZCode.`                                                                         | `src/lifecycle.ts`   | v4 row query failed schema check; CLI too old or protocol changed                                                                                                                                                                                                                                       |
+| `ZCode returned inconsistent history rows.`                                                                                                            | `src/lifecycle.ts`   | Rows not strictly descending / outside the requested range                                                                                                                                                                                                                                              |
+| `Invalid bb tool catalog: too many or duplicate tools.`                                                                                                | `src/tool-server.ts` | >256 tools or duplicate names                                                                                                                                                                                                                                                                           |
+| `bb skill roots must be absolute paths (maximum 128).`                                                                                                 | `src/skills.ts`      | bb sent relative skill paths or too many roots                                                                                                                                                                                                                                                          |
+| Tool endpoint 401 / 404 / 405 / 413                                                                                                                    | `src/tool-server.ts` | Bad bearer token or browser `Origin` / wrong path or inactive / non-POST / body >1 MiB                                                                                                                                                                                                                  |
 
 Bridge-level errors are thrown as `ProtocolError` (default code `-32000`);
 native requests time out after 30 s by default (`src/client.ts`).
@@ -62,7 +73,9 @@ deterministically:
   ZCode CLI speaking the native stdio protocol (sessions, streaming,
   approvals, failures).
 - [tests/fixtures/transport-peer.mjs](../../tests/fixtures/transport-peer.mjs)
-  - raw peer for split UTF-8 frames and malformed/oversized input.
+  - raw peer for split UTF-8 frames, malformed input, a frame past the
+    ceiling (`oversized`, run with `BB_ZCODE_MAX_FRAME_MIB=8`), a valid 48 MiB
+    reply (`large`) and a notification the handler rejects (`notify`).
 - [tests/fixtures/mcp-server.mjs](../../tests/fixtures/mcp-server.mjs) - MCP
   server for startup configuration and tool execution paths.
 - [tests/fixtures/bb-extension-plugin/](../../tests/fixtures/bb-extension-plugin/)
@@ -91,6 +104,12 @@ From the provider skill's diagnostics section (kept authoritative there):
 - A model catalog or healthy protocol probe is not proof of authenticated
   model connectivity (see the boundaries in
   [Change verification](change-verification.md)).
+- A long thread's snapshot replies grow with its history. The reader accepts
+  frames up to the ceiling and refreshes request a bounded snapshot, so size
+  alone must not stop a thread; if `exceeded the … bridge limit` appears,
+  check `BB_ZCODE_MAX_FRAME_MIB` and the thread's native session size before
+  anything else. The error names the request it was waiting for
+  (`session/resume` at start, `session/read` at a refresh).
 - Follow-up failures after queue overflow are expected bounded behavior, not a
   bug; report them to the user instead of retrying unbounded.
 - The two observed transient Z.ai account failures (`The API key status is not

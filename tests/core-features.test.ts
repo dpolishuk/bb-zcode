@@ -5,7 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { threadDeltaNotificationParamsSchema } from "@get-bb/plugin-sdk/provider-bridge";
 import { createBridge } from "../src/bridge.js";
 import { record } from "../src/protocol.js";
-import type { ClientCallbacks } from "../src/client.js";
+import { ProtocolError, type ClientCallbacks } from "../src/client.js";
 
 const options = {
   permissionMode: "full",
@@ -16,7 +16,11 @@ const options = {
   model: "test/model",
 };
 const closes: Array<() => Promise<void>> = [];
+// How the fake CLI answers the bounded-snapshot key: CLI 0.18.4 rejects it on
+// `session/resume` and `session/setMode` before any handler runs.
+let boundedSnapshots: "accept" | "reject" = "accept";
 afterEach(async () => {
+  boundedSnapshots = "accept";
   await Promise.all(closes.splice(0).map((f) => f()));
 });
 
@@ -92,6 +96,14 @@ function harness(
         async request(method, raw) {
           const params = record(raw);
           calls.push({ method, params });
+          if (
+            params.messageLimit !== undefined &&
+            boundedSnapshots === "reject"
+          )
+            throw new ProtocolError(
+              'Invalid params — (root): Unrecognized key "messageLimit".',
+              -32602,
+            );
           if (method === "session/create") await startupCheck?.(callbacks);
           if (
             method === "session/create" ||
@@ -1003,6 +1015,82 @@ it("uses native cacheWriteTokens rather than treating cache writes as unreported
   expect(h.deltas().find((d) => d.kind === "usage")).toMatchObject({
     last: { cachedInputTokens: 7, cacheWriteInputTokens: 7 },
   });
+});
+
+/** Snapshot requests from the resume on, as `[method, messageLimit]`. */
+function snapshotCalls(h: ReturnType<typeof harness>) {
+  const from = h.calls.findIndex((c) => c.method === "session/resume");
+  return h.calls
+    .slice(from)
+    .filter((c) =>
+      ["session/resume", "session/setMode", "session/read"].includes(c.method),
+    )
+    .map((c) => [c.method, c.params.messageLimit]);
+}
+
+it("requests bounded session snapshots on resume and at turn settlement", async () => {
+  const h = harness();
+  await h.start();
+  await h.rpc("thread/stop", {
+    ...h.base,
+    intent: "release",
+    activeTurnId: null,
+  });
+  await h.rpc("thread/resume", {
+    ...h.base,
+    cwd: h.cwd,
+    instructionMode: "append",
+  });
+  await h.send("continued");
+  h.event("turn.completed", {
+    resultType: "success",
+    usage: { inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+  });
+  await h.until(() => h.deltas().some((d) => d.kind === "turn.boundary"));
+  // Snapshot replies carry the whole native history; the bridge reads only
+  // settings and projection from them and never asks for the messages.
+  expect(snapshotCalls(h)).toEqual([
+    ["session/resume", 1],
+    ["session/setMode", 1],
+    ["session/read", 1],
+  ]);
+});
+
+it("falls back to full snapshots once per connection when the CLI rejects the bounded key", async () => {
+  boundedSnapshots = "reject";
+  const h = harness();
+  await h.start();
+  await h.rpc("thread/stop", {
+    ...h.base,
+    intent: "release",
+    activeTurnId: null,
+  });
+  await h.rpc("thread/resume", {
+    ...h.base,
+    cwd: h.cwd,
+    instructionMode: "append",
+  });
+  await h.send("continued");
+  h.event("turn.completed", {
+    resultType: "success",
+    usage: { inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+  });
+  await h.until(() => snapshotCalls(h).length === 6);
+  h.event("tool.updated", { toolCallId: "call-1", toolName: "Bash" });
+  await h.until(
+    () => snapshotCalls(h).filter((c) => c[0] === "session/read").length === 3,
+  );
+  expect(snapshotCalls(h)).toEqual([
+    ["session/resume", 1],
+    ["session/resume", undefined],
+    ["session/setMode", 1],
+    ["session/setMode", undefined],
+    ["session/read", 1],
+    ["session/read", undefined],
+    // Each kind is probed once: a later refresh goes straight to the plain
+    // form.
+    ["session/read", undefined],
+  ]);
 });
 
 it("restores cumulative native token totals when a saved session resumes", async () => {

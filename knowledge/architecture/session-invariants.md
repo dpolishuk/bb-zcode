@@ -1,7 +1,7 @@
 ---
 type: invariant
 title: Session invariants
-description: Behaviors every change must preserve - explicit failure, context-selection lifetime, credential containment, and hard numeric bounds.
+description: Behaviors every change must preserve - explicit failure, context-selection lifetime, bounded snapshot traffic, credential containment, and hard numeric bounds.
 status: stable
 stale_after: 2027-01-20T00:00:00Z
 tags: [invariants, security, reliability]
@@ -28,10 +28,15 @@ sources:
     resource: ../contracts/protocol-contracts.md#crash-recovery-contract
   - title: Real CLI fixture for reporting budgets and background work
     resource: ../../scripts/smoke-live.ts
+  - title: Bounded session snapshots and the frame ceiling
+    resource: ../../src/snapshot.ts
 generated:
   by: zcode-agent/GLM-5.3
   at: 2026-10-20T11:15:00Z
 verified:
+  - by: zcode-agent/GLM-5.4
+    at: 2026-12-29T14:50:00Z
+    scope: bounded snapshot traffic and frame ceiling (CLI 0.18.4)
   - by: zcode-agent/GLM-5.3
     at: 2026-10-20T11:15:00Z
   - by: Codex
@@ -101,6 +106,33 @@ statically against the bb 0.46 daemon bundle — see
 [Protocol contracts](../contracts/protocol-contracts.md#crash-recovery-contract).
 Live bb-smoke on a disposable instance remains the unexecuted step.
 
+## Bounded snapshot traffic
+
+Snapshot replies carry the whole native history and grow with the thread, so
+neither side may depend on them staying small:
+
+- Every snapshot request (`session/resume`, `session/setMode`,
+  `session/read`) asks for `messageLimit: 1` first and falls back to the plain
+  request when the CLI rejects the key; the rejection is remembered per
+  request kind and connection (`src/snapshot.ts`). The bridge reads only
+  `session`, `settings` and `projection` from a snapshot, never `messages`.
+- The frame reader (`src/client.ts`) accepts any valid frame below the
+  ceiling, counts bytes with one accounting for complete and partial frames,
+  and joins a frame once instead of recopying it per chunk.
+- A frame past the ceiling fails the session explicitly, naming the limit,
+  the request it was waiting for and the bytes received. Malformed output, an
+  unexpected frame shape and a failing notification handler are distinct
+  errors, not one generic message.
+- `session/read` is a pure read: a slow reply drops the refresh and never
+  fails the shared child process.
+
+Re-verified on 2026-12-29: the real `ZCodeClient` against CLI 0.18.4 with a
+copy of an 8.5 MiB thread - `main` failed on resume with `Invalid or oversized
+ZCode protocol frame.`, the bounded-first reader resumed, set the mode, and
+answered each `session/read` with one message. Synthetic regressions cover a
+48 MiB frame, the ceiling and its override, the per-kind fallback, and the
+distinct errors.
+
 ## Credential containment
 
 - Short-lived Coding Plan project tokens exist only in memory; desktop
@@ -122,20 +154,21 @@ Live bb-smoke on a disposable instance remains the unexecuted step.
 
 Numeric limits enforced in code (values verified at commit `3dc639d`):
 
-| Bound                         | Value                                           | Enforced in                           |
-| ----------------------------- | ----------------------------------------------- | ------------------------------------- |
-| Follow-up queue               | 32 pending inputs                               | `src/bridge.ts`                       |
-| Image inputs (local/data URL) | 16 MiB                                          | `src/input.ts`                        |
-| Tool-server request body      | 1 MiB (HTTP 413 beyond)                         | `src/tool-server.ts`                  |
-| bb tool call timeout          | 10 minutes                                      | `src/bridge.ts`, `src/tool-server.ts` |
-| Bash output snapshot          | last 8192 bytes                                 | `src/lifecycle.ts`                    |
-| File-rewind preview token     | 5 minutes, single-use, session-bound            | `src/lifecycle.ts`                    |
-| v4 history lookup             | 200 rows/page, ≤50 pages (= 10,000 rows)        | `src/lifecycle.ts`                    |
-| bb tool catalog               | ≤256 tools, unique names                        | `src/tool-server.ts`                  |
-| bb skill catalog              | ≤128 roots, ≤1024 skills, ≤256 KiB JSON         | `src/skills.ts`                       |
-| Rich row text (v0.6.0)        | 64 KiB per old/new text, 4 KiB labels/summaries | `src/timeline.ts`                     |
-| Connectivity check (v0.7.0)   | 60 s timeout, one real model request            | `src/bridge.ts`                       |
-| Native request timeout        | 30 s default                                    | `src/client.ts`                       |
+| Bound                         | Value                                                   | Enforced in                           |
+| ----------------------------- | ------------------------------------------------------- | ------------------------------------- |
+| Follow-up queue               | 32 pending inputs                                       | `src/bridge.ts`                       |
+| Image inputs (local/data URL) | 16 MiB                                                  | `src/input.ts`                        |
+| Tool-server request body      | 1 MiB (HTTP 413 beyond)                                 | `src/tool-server.ts`                  |
+| bb tool call timeout          | 10 minutes                                              | `src/bridge.ts`, `src/tool-server.ts` |
+| Bash output snapshot          | last 8192 bytes                                         | `src/lifecycle.ts`                    |
+| File-rewind preview token     | 5 minutes, single-use, session-bound                    | `src/lifecycle.ts`                    |
+| v4 history lookup             | 200 rows/page, ≤50 pages (= 10,000 rows)                | `src/lifecycle.ts`                    |
+| bb tool catalog               | ≤256 tools, unique names                                | `src/tool-server.ts`                  |
+| bb skill catalog              | ≤128 roots, ≤1024 skills, ≤256 KiB JSON                 | `src/skills.ts`                       |
+| Rich row text (v0.6.0)        | 64 KiB per old/new text, 4 KiB labels/summaries         | `src/timeline.ts`                     |
+| Connectivity check (v0.7.0)   | 60 s timeout, one real model request                    | `src/bridge.ts`                       |
+| Native request timeout        | 30 s default                                            | `src/client.ts`                       |
+| ZCode protocol frame          | 256 MiB default; 8–511 MiB via `BB_ZCODE_MAX_FRAME_MIB` | `src/client.ts`                       |
 
 ## Related knowledge
 

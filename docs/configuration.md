@@ -31,6 +31,9 @@ Host environment overrides:
 
 - `BB_ZCODE_EXECUTABLE`: used when no explicit executable setting is present.
 - `BB_ZCODE_NODE_EXECUTABLE`: overrides the Node executable.
+- `BB_ZCODE_MAX_FRAME_MIB`: ceiling for one ZCode protocol frame, as a whole
+  number of MiB from 8 to 511 (default 256). Snapshot replies carry the whole
+  native session history, so a very long thread can outgrow the default.
 - `BB_CLI`: an explicit bb CLI executable for `scripts/bb.mjs`.
 
 ZCode's own configuration environment is inherited. Arguments are passed
@@ -382,14 +385,15 @@ action and requires that thread's active session.
 
 ## Troubleshooting
 
-| Symptom                          | What to check                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------------- |
-| ZCode executable not found       | Set `executable` explicitly and check the host path.                                                |
-| A JavaScript CLI will not start  | Point `nodeExecutable` to Node.js 24+ on that host.                                                 |
-| No usable model appears          | Update the plugin, connect Coding Plan or a personal provider in ZCode, then refresh models.        |
-| Coding Plan authentication fails | Reconnect individual Coding Plan in ZCode Desktop on the same machine, then start a new bb session. |
-| Install cannot connect to bb     | Start bb, or check `BB_SERVER_URL` for a separate instance.                                         |
-| An older session cannot resume   | Check the CLI version and native session data; retain the error and session ID.                     |
+| Symptom                                                                     | What to check                                                                                                                                                             |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ZCode executable not found                                                  | Set `executable` explicitly and check the host path.                                                                                                                      |
+| A JavaScript CLI will not start                                             | Point `nodeExecutable` to Node.js 24+ on that host.                                                                                                                       |
+| No usable model appears                                                     | Update the plugin, connect Coding Plan or a personal provider in ZCode, then refresh models.                                                                              |
+| Coding Plan authentication fails                                            | Reconnect individual Coding Plan in ZCode Desktop on the same machine, then start a new bb session.                                                                       |
+| Install cannot connect to bb                                                | Start bb, or check `BB_SERVER_URL` for a separate instance.                                                                                                               |
+| An older session cannot resume                                              | Check the CLI version and native session data; retain the error and session ID.                                                                                           |
+| A long thread fails with `ZCode protocol frame exceeded the … bridge limit` | The native session history is larger than the frame ceiling. Raise `BB_ZCODE_MAX_FRAME_MIB` (up to 511) or continue in a new thread; retrying the turn repeats the error. |
 
 ## Build and live checks
 
