@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Keep long threads alive. Snapshot replies (`session/resume`,
+  `session/setMode`, `session/read`) carry the whole native history, and the
+  reader's 8 MiB limit killed the session on every snapshot reply once a
+  thread crossed it (observed at 8.5 MiB after one day of heavy use as
+  `Invalid or oversized ZCode protocol frame.` on every turn). The reader now
+  buffers chunks without recopying them and accepts frames up to 256 MiB,
+  overridable with `BB_ZCODE_MAX_FRAME_MIB` (8–511). An oversized frame is
+  reported with the limit, the request it was waiting for and the bytes
+  received; malformed output, an unexpected frame shape and a failing
+  notification handler get their own messages.
+- Ask for a bounded snapshot (`messageLimit: 1`) first on each snapshot
+  request and fall back to the full one when the CLI rejects the key. CLI
+  0.18.4 rejects it on `session/resume` and `session/setMode` and accepts it
+  on `session/read`, which turns an 8.5 MiB refresh into about 6 KiB. The
+  settlement `session/read` is now read-only, so a slow reply no longer
+  fails the shared child process.
+
 ## 0.18.0 — 2026-12-29
 
 - Support Linux Coding Plan sign-in through the Secret Service keyring

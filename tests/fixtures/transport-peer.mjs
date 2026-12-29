@@ -5,6 +5,7 @@ const input = createInterface({ input: process.stdin });
 // is answered only after the reverse request received a reply (the denial).
 let reverseAnswered = false;
 let pendingHost = null;
+let largeSent = false;
 if (mode === "reverse")
   process.stdout.write(
     JSON.stringify({ id: "peer-1", method: "host/ping" }) + "\n",
@@ -32,6 +33,35 @@ input.on("line", (line) => {
   }
   if (mode === "oversized") {
     process.stdout.write("x".repeat(8 * 1024 * 1024 + 1));
+    return;
+  }
+  if (mode === "large" && !largeSent) {
+    // One valid reply far past the former 8 MiB limit, streamed in pipe-sized
+    // pieces so the reader assembles it from many chunks; later requests
+    // get the ordinary echo so the test can check the reader keeps serving.
+    largeSent = true;
+    let left = Number(process.argv[3] ?? 48) * 1024 * 1024;
+    const piece = "x".repeat(64 * 1024);
+    process.stdout.write(`{"id":${JSON.stringify(request.id)},"result":"`);
+    const pump = () => {
+      while (left > 0) {
+        const size = Math.min(left, piece.length);
+        const accepted = process.stdout.write(piece.slice(0, size));
+        left -= size;
+        if (!accepted) {
+          process.stdout.once("drain", pump);
+          return;
+        }
+      }
+      process.stdout.write('"}\n');
+    };
+    pump();
+    return;
+  }
+  if (mode === "notify") {
+    process.stdout.write(
+      JSON.stringify({ method: "session/event", params: {} }) + "\n",
+    );
     return;
   }
   if (mode === "die") {

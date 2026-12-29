@@ -4,6 +4,38 @@ Verified locally on 2026-10-17 through 2026-10-24, macOS. The checks below cover
 checkout, an isolated real-CLI smoke, and installation from the published
 marketplace. Model connectivity remains a separate verification boundary.
 
+## Large-session snapshot handling (2026-12-29)
+
+A bb thread that ran for a day with heavy image review reached a native
+session of 1,051 messages and 3,255 parts; its snapshot reply measured
+8,499,475 bytes. From then on every turn failed with `Invalid or oversized
+ZCode protocol frame.`: the plugin's reader limited a frame to 8 MiB, and
+`session/resume`, `session/setMode` and `session/read` each return the full
+snapshot including `messages`.
+
+Checked with the real `ZCodeClient` class driven directly against the
+installed CLI (0.18.4, Desktop bundle) and an isolated copy of that session's
+database (`ZCODE_DATA_BASE_DIR` on a temporary directory, no credentials, no
+model request):
+
+| Step                                  | `main` (8 MiB reader)                                     | Bounded-first reader               |
+| ------------------------------------- | --------------------------------------------------------- | ---------------------------------- |
+| `session/resume`                      | `Invalid or oversized ZCode protocol frame.` after 1.27 s | accepted, 1,051 messages in 1.06 s |
+| `session/setMode`                     | not reached                                               | accepted (full snapshot)           |
+| `session/read` with `messageLimit: 1` | not reached                                               | accepted, 1 message, ~80 ms each   |
+
+Protocol facts confirmed on 0.18.4: `session/read` accepts `messageLimit`
+(5,757 bytes for this session); `session/resume` and `session/setMode`
+reject it with `-32602 … Unrecognized key "messageLimit"` before any handler
+runs, and the plain request right after a rejected one succeeds.
+
+Synthetic regressions (`tests/client.test.ts`, `tests/snapshot.test.ts`,
+`tests/core-features.test.ts`, `tests/background.test.ts`) cover a valid
+48 MiB frame, the ceiling and its override, the distinct error messages, the
+per-kind fallback and the bounded refresh. Not exercised: the live bb bridge
+worker with a real provider; the bounded form on a CLI that accepts the key
+on `session/resume`.
+
 ## Automations: live end-to-end scheduled run (2026-10-24)
 
 On the user's installed bb (plugin v0.10.1 from the marketplace Git source),

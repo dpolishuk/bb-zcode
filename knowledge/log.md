@@ -1,5 +1,25 @@
 # Knowledge log
 
+## 2026-12-29 (large sessions: snapshot frames past the reader limit)
+
+- **Fixed** the session dying on every snapshot reply once a thread's native
+  history passed 8 MiB: `session/resume`, `session/setMode` and
+  `session/read` return the whole history, and the reader's limit counted a
+  complete frame in characters but a partial one in bytes, so the same
+  session could resume and still die on its next refresh.
+- **Changed** the reader to join chunks once, count bytes with one
+  accounting, accept frames up to 256 MiB (`BB_ZCODE_MAX_FRAME_MIB`, 8–511)
+  and report the limit, the pending request and the bytes received; malformed
+  output, an unexpected frame shape and a failing notification handler are
+  separate messages now.
+- **Added** bounded-first snapshot requests (`messageLimit: 1`) with a
+  per-kind fallback (`src/snapshot.ts`). CLI 0.18.4 accepts the key on
+  `session/read` only; the facts and the measured sizes are recorded in
+  [Protocol contracts](contracts/protocol-contracts.md#zcode-native-protocol).
+- **Updated** [Session invariants](architecture/session-invariants.md) with
+  the "Bounded snapshot traffic" section and the frame ceiling, and
+  [Diagnostics](runbooks/diagnostics.md) with the new error ownership rows.
+
 ## 2026-12-29 (PR #19 review: unsent off-peak prompts during shutdown)
 
 - **Fixed** failure strikes for idle-time tasks when closing the bridge

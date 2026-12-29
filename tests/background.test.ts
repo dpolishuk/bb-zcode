@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { BackgroundWork } from "../src/lifecycle.js";
-import type { ZCodeConnection } from "../src/client.js";
+import { ProtocolError, type ZCodeConnection } from "../src/client.js";
 import { record } from "../src/protocol.js";
 import {
   threadDeltaNotificationParamsSchema,
@@ -650,5 +650,37 @@ it("keeps the workflow row honest when the journal surface is unavailable", asyn
     expect(record(item).taskType).toBe("local_workflow");
   expect(items.every((item) => record(item).workflow === undefined)).toBe(true);
   expect(tasks.active).toBe(true);
+  tasks.close("interrupted");
+});
+it("reads a bounded snapshot on refresh and falls back once when the CLI rejects the key", async () => {
+  const reads: unknown[] = [];
+  let rejectBounded = true;
+  const wire: ZCodeConnection = {
+    async request(method, params) {
+      if (method !== "session/read") return {};
+      const { messageLimit } = params as Record<string, unknown>;
+      reads.push(messageLimit);
+      if (messageLimit !== undefined && rejectBounded) {
+        rejectBounded = false;
+        throw new ProtocolError(
+          'Invalid params — (root): Unrecognized key "messageLimit".',
+          -32602,
+        );
+      }
+      return { projection: { backgroundJobs: [] } };
+    },
+    async close() {},
+  };
+  const tasks = new BackgroundWork(
+    wire,
+    "native",
+    () => {},
+    () => "glm-5.3",
+  );
+  // Only the projection is read, so a refresh never asks for the history
+  // that made long sessions exceed the frame limit.
+  await tasks.refresh();
+  await tasks.refresh();
+  expect(reads).toEqual([1, undefined, undefined]);
   tasks.close("interrupted");
 });

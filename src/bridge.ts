@@ -32,6 +32,11 @@ import {
   type ClientCallbacks,
   type ZCodeConnection,
 } from "./client.js";
+import {
+  readSessionSnapshot,
+  resumeSession,
+  setSessionMode,
+} from "./snapshot.js";
 import { resolveLaunch, workspaceRef, type LaunchSpec } from "./launch.js";
 import {
   record,
@@ -780,11 +785,14 @@ export function createBridge(
         (typeof projected === "number" ? projected : null);
       emit(session, session.usage.turn(payload.usage, window));
       try {
+        // A pure read: a slow reply must only drop this refresh, never fail
+        // the shared child process.
         const snapshot = snapshotSchema.parse(
-          await session.client.request(
-            "session/read",
-            { sessionId: session.providerThreadId },
+          await readSessionSnapshot(
+            session.client,
+            session.providerThreadId,
             2000,
+            true,
           ),
         );
         if (!session.stopping) {
@@ -2157,35 +2165,35 @@ export function createBridge(
         ...(params.disallowedTools ?? []),
         ...(settings.automationsEnabled ? [] : CRON_TOOL_NAMES),
       ];
-      const response = await client.request(
-        resume ? "session/resume" : "session/create",
-        {
-          // Discover native reasoning defaults before binding a model on session/send.
-          ...(resume
-            ? {
-                sessionId: (params as z.infer<typeof threadResumeParamsSchema>)
-                  .providerThreadId,
-              }
-            : {
-                mode,
-                persistence: "immediate",
-                titleGenerationEnabled: false,
-              }),
-          workspace: workspaceRef(params.cwd),
-          ...(mcpServers.length ? { mcpServers } : {}),
-          ...(disallowedTools.length ? { toolDenylist: disallowedTools } : {}),
-          // Idle-time tools register only when the host implements the ports.
-          ...(settings.offPeakTasksEnabled ? { offPeakToolEnabled: true } : {}),
-          // The dynamic-workflow gate is fail-closed on the native side: the
-          // CLI's workspace-level policy defaults to off and the bridge never
-          // syncs one, so omitting the param keeps workflows disabled. Send
-          // it only when enabled - older supported CLIs (0.16.9) validate
-          // create/resume params strictly and would reject the unknown field.
-          ...(settings.dynamicWorkflowsEnabled
-            ? { dynamicWorkflowEnabled: true }
-            : {}),
-        },
-      );
+      // Discover native reasoning defaults before binding a model on session/send.
+      const request = {
+        ...(resume
+          ? {
+              sessionId: (params as z.infer<typeof threadResumeParamsSchema>)
+                .providerThreadId,
+            }
+          : {
+              mode,
+              persistence: "immediate",
+              titleGenerationEnabled: false,
+            }),
+        workspace: workspaceRef(params.cwd),
+        ...(mcpServers.length ? { mcpServers } : {}),
+        ...(disallowedTools.length ? { toolDenylist: disallowedTools } : {}),
+        // Idle-time tools register only when the host implements the ports.
+        ...(settings.offPeakTasksEnabled ? { offPeakToolEnabled: true } : {}),
+        // The dynamic-workflow gate is fail-closed on the native side: the
+        // CLI's workspace-level policy defaults to off and the bridge never
+        // syncs one, so omitting the param keeps workflows disabled. Send
+        // it only when enabled - older supported CLIs (0.16.9) validate
+        // create/resume params strictly and would reject the unknown field.
+        ...(settings.dynamicWorkflowsEnabled
+          ? { dynamicWorkflowEnabled: true }
+          : {}),
+      };
+      const response = resume
+        ? await resumeSession(client, request)
+        : await client.request("session/create", request);
       const snapshot = snapshotSchema.parse(response);
       if (
         context.nativeSessionId &&
@@ -2267,11 +2275,7 @@ export function createBridge(
             ? params.options.instructions
             : undefined,
       };
-      if (resume)
-        await client.request("session/setMode", {
-          sessionId: session.providerThreadId,
-          mode,
-        });
+      if (resume) await setSessionMode(client, session.providerThreadId, mode);
       await client.request("session/subscribe", {
         sessionId: session.providerThreadId,
         deliveryKind: "desktop-continuous",
@@ -2436,10 +2440,7 @@ export function createBridge(
       }
       const mode = modeFor(options);
       if (mode !== session.mode) {
-        await session.client.request("session/setMode", {
-          sessionId: session.providerThreadId,
-          mode,
-        });
+        await setSessionMode(session.client, session.providerThreadId, mode);
         session.mode = mode;
       }
       const modelSelection = modelForTurn(
@@ -2587,7 +2588,7 @@ export function createBridge(
     try {
       await prepareAccount(account, client);
       const snapshot = snapshotSchema.parse(
-        await client.request("session/resume", {
+        await resumeSession(client, {
           sessionId: params.sourceProviderThreadId,
         }),
       );

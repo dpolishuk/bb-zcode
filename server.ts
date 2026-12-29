@@ -234,7 +234,13 @@ export default async function plugin(bb: BbPluginApi) {
         ],
         scope: "workspace",
       },
-      env: { passthrough: ["BB_ZCODE_EXECUTABLE", "BB_ZCODE_NODE_EXECUTABLE"] },
+      env: {
+        passthrough: [
+          "BB_ZCODE_EXECUTABLE",
+          "BB_ZCODE_NODE_EXECUTABLE",
+          "BB_ZCODE_MAX_FRAME_MIB",
+        ],
+      },
       // Sessionless model/health probes also need launch settings. Re-registration
       // changes the bridge fingerprint so bb invalidates the old model catalog.
       experimental_bridgeOptions: launch,

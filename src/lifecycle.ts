@@ -10,6 +10,7 @@ import type {
 import { LOCAL_WORKFLOW_TASK_TYPE } from "@get-bb/plugin-sdk/provider-bridge";
 import type { ZCodeConnection } from "./client.js";
 import { ProtocolError } from "./client.js";
+import { readSessionSnapshot } from "./snapshot.js";
 import { record, text } from "./protocol.js";
 
 const rowSchema = z
@@ -722,12 +723,7 @@ export class BackgroundWork {
         .then(() =>
           // Status polls are read-only: a timeout retries next refresh
           // instead of killing the shared CLI session.
-          this.client.request(
-            "session/read",
-            { sessionId: this.sessionId },
-            undefined,
-            true,
-          ),
+          readSessionSnapshot(this.client, this.sessionId, undefined, true),
         )
         .then((raw) => {
           this.update(record(raw).projection);

@@ -74,6 +74,11 @@ Use this skill for setup and diagnostics of the `zcode` provider in bb.
   the error repeats, the restart is still deferred or in progress (bb defers
   it while sibling threads are mid-turn) — wait for `Restarting the "zcode"
 bridge` in `~/.bb/logs/host-daemon.*.log`, then resubmit.
+- Snapshot replies grow with the native history of a thread. The reader
+  accepts frames up to 256 MiB (`BB_ZCODE_MAX_FRAME_MIB`, 8–511) and refreshes
+  request a bounded snapshot. `ZCode protocol frame exceeded the … bridge
+limit` means the native session is larger than the ceiling: raise the
+  override or continue in a new thread; retrying the turn repeats the error.
 - Diagnose a stopped session by its native error. Never silently replace an
   unresumable session, replay a prompt after an uncertain timeout, or copy
   credentials out of ZCode to work around authentication.
