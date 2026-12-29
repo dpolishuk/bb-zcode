@@ -143,7 +143,18 @@ interrupted `running` rows as queued continuations.
   tickets are grouped by binding so one request cannot mix accounts.
   Dispatch does not send a bound task under another account and does not
   fail it: the task stays queued and dispatches after the creating account
-  signs back in. Tasks stored without a binding keep the previous behavior.
+  signs back in. If dispatch finds no credentials or cannot read them, a
+  bound task is deferred with backoff, releases its dispatch slot and does
+  not record a failure strike. Tasks stored without a binding keep the
+  previous behavior, including permanent failure when credentials are
+  missing.
+- Orphan replacement tickets: a replacement ticket that is not installed is
+  stored in `pendingOrphanTickets` on its task together with the account that
+  issued it. Settlement passes that account, and a failed settlement is
+  retried on later sync passes, including after a restart.
+- Bridge shutdown: closing the bridge stops claiming idle-time tasks and
+  prevents a new ZCode child from starting. A dispatch that has not sent its
+  prompt releases its claim and leaves the task queued.
 - Out of scope v1: standalone `init` tasks (ours are always session-bound),
   pause/continue, BigModel Team identity headers, client/configs
   gray-release check, native mock gateway (tests inject a fake client).

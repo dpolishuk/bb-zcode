@@ -397,7 +397,10 @@ function offPeakHarness(
   completedResponse = "done",
   credentialsMode: "ok" | "throw" = "ok",
   attachBackgroundJob = false,
-  account?: { id: string | undefined },
+  account?: {
+    id: string | undefined;
+    intercept?: () => Promise<"throw" | "missing" | undefined>;
+  },
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "bb-zcode-offpeak-bridge-"));
   const messages: Record<string, unknown>[] = [];
@@ -412,6 +415,10 @@ function offPeakHarness(
     async offPeakCredentials() {
       if (credentialsMode === "throw")
         throw new Error("cannot decrypt desktop sign-in");
+      const intercepted = await account?.intercept?.();
+      if (intercepted === "throw")
+        throw new Error("cannot decrypt desktop sign-in");
+      if (intercepted === "missing") return undefined;
       return {
         jwt: "bridge-jwt",
         codingPlanApiKey: "bridge-key",
@@ -1842,10 +1849,28 @@ it("does not install a replacement ticket authorized by another account", async 
     ),
   ) as unknown as { task: { offPeakTaskId: string } };
   const id = created.task.offPeakTaskId;
-  account = "account-b";
+  // Bypass the client's pre-take check so the service itself must reject
+  // a returned ticket that belongs to another account.
+  const take = client.takeTicket.bind(client);
+  const settledWith: Array<[string, string | undefined]> = [];
+  const settle = client.settle.bind(client);
+  client.takeTicket = async (taskId: string, expectedAccountId?: string) => {
+    expect(expectedAccountId).toBe("account-a");
+    account = "account-b";
+    return take(taskId);
+  };
+  client.settle = async (ticketId: string, expectedAccountId?: string) => {
+    settledWith.push([ticketId, expectedAccountId]);
+    return settle(ticketId, expectedAccountId);
+  };
   await s.syncCycle();
-  expect(client.taken).toEqual([id]);
-  expect((await s.find(id))?.serverTicketId).toBe("ticket-1");
+  expect(client.taken).toEqual([id, id]);
+  expect(client.settled).toEqual(["ticket-2"]);
+  expect(settledWith).toEqual([["ticket-2", "account-b"]]);
+  const task = await s.find(id);
+  expect(task?.serverTicketId).toBe("ticket-1");
+  expect(task?.accountBinding).toBe("account-a");
+  expect(task?.pendingOrphanTickets).toBeUndefined();
 });
 
 it("reads the current account once per sync pass for several bound tasks", async () => {
@@ -1918,4 +1943,226 @@ it("does not poll or settle a bound task after the account changes before the re
   await s.syncCycle();
   expect(client.settled).toEqual(["ticket-1"]);
   expect((await s.find(id))?.settled).toBe(true);
+});
+
+it.each(["throw", "missing"] as const)(
+  "keeps a bound task queued with backoff when dispatch credentials fail (%s)",
+  async (failureMode) => {
+    process.env.BB_BRIDGE_DIR = dir;
+    const seed = createOffPeakService({
+      storeDir: dir,
+      client: fakeClient({ states: ["ready"], account: () => "account-a" }),
+      resolveAccountBinding: async () => "account-a",
+    });
+    await seed.handle(
+      "offPeak/create",
+      { title: "Nightly", prompt: "Do the nightly work", model: "glm-4.7" },
+      context,
+    );
+    const readStore = () =>
+      JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8")) as {
+        tasks: Array<Record<string, unknown>>;
+      };
+    // Sync reads the account, then the dispatch prefilter, then dispatch.
+    // Track the status request to identify the dispatch read.
+    let readsAfterPoll = -1;
+    let injected = false;
+    const signedIn: {
+      id: string | undefined;
+      intercept?: () => Promise<"throw" | "missing" | undefined>;
+    } = { id: "account-a" };
+    signedIn.intercept = async () => {
+      if (readsAfterPoll >= 0 && !injected) {
+        readsAfterPoll += 1;
+        if (readsAfterPoll === 2) {
+          injected = true;
+          return failureMode;
+        }
+      }
+      return undefined;
+    };
+    const harness = offPeakHarness(dir, "done", "ok", false, signedIn);
+    const { bridge, calls, cwd, until, rpc } = harness;
+    const poll = harness.client.batchStatus.bind(harness.client);
+    harness.client.batchStatus = async (ids, expected) => {
+      try {
+        return await poll(ids, expected);
+      } finally {
+        if (!injected) readsAfterPoll = 0;
+      }
+    };
+    const before = Date.now();
+    await rpc("thread/start", {
+      threadId: "thread",
+      cwd,
+      options: offPeakOptions,
+      instructionMode: "replace",
+    });
+    await until(() => typeof readStore().tasks[0]?.nextDispatchAt === "number");
+    const waiting = readStore().tasks[0];
+    expect(waiting.status).toBe("queued");
+    expect(waiting.schedulable).toBe(true);
+    expect(waiting.deferred).toBe(1);
+    expect(waiting.transientFailures ?? 0).toBe(0);
+    expect(Number(waiting.nextDispatchAt)).toBeGreaterThanOrEqual(
+      before + 30_000,
+    );
+    expect(
+      calls.some((c) => c.method === "session/send" && c.params.offPeakTaskId),
+    ).toBe(false);
+    await bridge.close();
+
+    // Once the backoff has elapsed and the creating account is available,
+    // the same task dispatches its original prompt.
+    const stored = JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8"));
+    stored.tasks[0].nextDispatchAt = Date.now() - 1;
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(dir, "offpeak.json"), JSON.stringify(stored));
+    const resumed = offPeakHarness(dir, "done", "ok", false, {
+      id: "account-a",
+    });
+    await resumed.rpc("thread/start", {
+      threadId: "thread",
+      cwd: resumed.cwd,
+      options: offPeakOptions,
+      instructionMode: "replace",
+    });
+    await resumed.until(() =>
+      resumed.calls.some(
+        (c) =>
+          c.method === "session/send" && c.params.offPeakTaskId !== undefined,
+      ),
+    );
+    expect(readStore().tasks[0].status).not.toBe("failed");
+    await resumed.bridge.close();
+  },
+);
+
+it.each(["prefilter", "dispatch"] as const)(
+  "does not start a ZCode child when the bridge closes during the %s credential read",
+  async (phase) => {
+    process.env.BB_BRIDGE_DIR = dir;
+    const seed = createOffPeakService({
+      storeDir: dir,
+      client: fakeClient({ states: ["ready"], account: () => "account-a" }),
+      resolveAccountBinding: async () => "account-a",
+    });
+    await seed.handle(
+      "offPeak/create",
+      { title: "Nightly", prompt: "Do the nightly work", model: "glm-4.7" },
+      context,
+    );
+    let readsAfterPoll = -1;
+    let finished = false;
+    let childrenAtClose = -1;
+    const signedIn: {
+      id: string | undefined;
+      intercept?: () => Promise<"throw" | "missing" | undefined>;
+    } = { id: "account-a" };
+    const harness = offPeakHarness(dir, "done", "ok", false, signedIn);
+    const { bridge, calls, native, cwd, until, rpc } = harness;
+    const poll = harness.client.batchStatus.bind(harness.client);
+    harness.client.batchStatus = async (ids, expected) => {
+      try {
+        return await poll(ids, expected);
+      } finally {
+        if (!finished) readsAfterPoll = 0;
+      }
+    };
+    signedIn.intercept = async () => {
+      if (readsAfterPoll >= 0 && !finished) {
+        readsAfterPoll += 1;
+        if (readsAfterPoll === (phase === "prefilter" ? 1 : 2)) {
+          finished = true;
+          childrenAtClose = native.size;
+          await bridge.close();
+        }
+      }
+      return undefined;
+    };
+    await rpc("thread/start", {
+      threadId: "thread",
+      cwd,
+      options: offPeakOptions,
+      instructionMode: "replace",
+    });
+    await until(() => finished);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(native.size).toBe(childrenAtClose);
+    expect(
+      calls.some((c) => c.method === "session/send" && c.params.offPeakTaskId),
+    ).toBe(false);
+    const stored = JSON.parse(readFileSync(join(dir, "offpeak.json"), "utf8"));
+    expect(stored.tasks[0].status).toBe("queued");
+    expect(stored.tasks[0].transientFailures ?? 0).toBe(0);
+  },
+);
+
+it("retains an orphan replacement ticket until its issuing account returns", async () => {
+  let account = "account-a";
+  const client = fakeClient({ account: () => account });
+  const taken = client.takeTicket.bind(client);
+  let switchOnReplacement = true;
+  let cancelDuringTake: (() => Promise<unknown>) | undefined;
+  let takes = 0;
+  client.takeTicket = async (taskId, expected) => {
+    const ticket = await taken(taskId, expected);
+    takes += 1;
+    if (takes === 2) {
+      await cancelDuringTake?.();
+      if (switchOnReplacement) account = "account-b";
+    }
+    return ticket;
+  };
+  const attempts: Array<[string, string | undefined]> = [];
+  const recordSettle = (c: typeof client) => {
+    const settle = c.settle.bind(c);
+    c.settle = async (ticketId, expected) => {
+      attempts.push([ticketId, expected]);
+      return settle(ticketId, expected);
+    };
+  };
+  recordSettle(client);
+  const s = createOffPeakService({
+    storeDir: dir,
+    client,
+    resolveAccountBinding: async () => account,
+  });
+  const created = record(
+    await s.handle(
+      "offPeak/create",
+      { title: "t", prompt: "p", model: "m" },
+      context,
+    ),
+  ) as unknown as { task: { offPeakTaskId: string } };
+  const id = created.task.offPeakTaskId;
+  cancelDuringTake = () => s.cancel(id, context.cwd);
+  s.beginRun(id);
+  await s.completeRun(id, "ticketExpired", "window expired");
+
+  expect(client.settled).toEqual([]);
+  expect(attempts).toEqual([["ticket-2", "account-a"]]);
+  expect((await s.find(id))?.status).toBe("cancelled");
+  expect((await s.find(id))?.serverTicketId).toBe("ticket-1");
+  expect((await s.find(id))?.pendingOrphanTickets).toEqual([
+    { ticketId: "ticket-2", accountBinding: "account-a" },
+  ]);
+
+  // The pending cleanup survives a restart and does not use account B.
+  const restartedClient = fakeClient({ account: () => account });
+  recordSettle(restartedClient);
+  const restarted = createOffPeakService({
+    storeDir: dir,
+    client: restartedClient,
+    resolveAccountBinding: async () => account,
+  });
+  await restarted.syncCycle();
+  expect(restartedClient.settled).toEqual([]);
+  expect((await restarted.find(id))?.pendingOrphanTickets).toHaveLength(1);
+
+  switchOnReplacement = false;
+  account = "account-a";
+  await restarted.syncCycle();
+  expect([...restartedClient.settled].sort()).toEqual(["ticket-1", "ticket-2"]);
+  expect((await restarted.find(id))?.pendingOrphanTickets).toBeUndefined();
 });

@@ -103,6 +103,15 @@ const storedFieldsSchema = z.object({
   deferred: z.number().int().nonnegative().optional(),
   transientFailures: z.number().int().nonnegative().optional(),
   settled: z.boolean().optional(),
+  /** Replacement tickets that were issued but not installed, awaiting settlement. */
+  pendingOrphanTickets: z
+    .array(
+      z.object({
+        ticketId: z.string().min(1),
+        accountBinding: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
   failureReason: z.string().optional(),
   /**
    * Non-secret id of the account that authorized the task (hash of the
@@ -397,6 +406,7 @@ export function createOffPeakService(options: {
   const creating = new Set<string>();
   // In-flight ticket retakes per task (orphan-ticket guard).
   const retaking = new Set<string>();
+  const settlingOrphans = new Set<string>();
 
   function load(): Promise<void> {
     loading ??= (async () => {
@@ -650,6 +660,54 @@ export function createOffPeakService(options: {
     throw new ProtocolError(`Unknown off-peak method ${method}.`, -32601);
   }
 
+  /**
+   * Settle a replacement ticket that was issued but never installed, using
+   * only the account that issued it. The ticket stays stored until settlement
+   * succeeds, so a later pass retries it when that account returns.
+   */
+  async function settleOrphan(
+    id: string,
+    orphan: { ticketId: string; accountBinding?: string },
+  ): Promise<void> {
+    const key = JSON.stringify([id, orphan.ticketId]);
+    if (settlingOrphans.has(key)) return;
+    settlingOrphans.add(key);
+    try {
+      await client.settle(orphan.ticketId, orphan.accountBinding);
+      await mutate(id, (t) => {
+        const { pendingOrphanTickets, ...next } = t;
+        const remaining = (pendingOrphanTickets ?? []).filter(
+          (entry) => entry.ticketId !== orphan.ticketId,
+        );
+        return remaining.length
+          ? { ...next, pendingOrphanTickets: remaining }
+          : next;
+      });
+    } catch {
+      /* retained in the store for a later sync pass */
+    } finally {
+      settlingOrphans.delete(key);
+    }
+  }
+
+  async function discardOrphan(
+    current: StoredOffPeakTask,
+    ticket: { ticketId: string; accountId?: string },
+  ): Promise<void> {
+    // The ticket was issued to the account that reported it. A mismatched
+    // replacement therefore must not be settled under the task's account.
+    const binding = ticket.accountId ?? current.accountBinding;
+    const orphan = {
+      ticketId: ticket.ticketId,
+      ...(binding ? { accountBinding: binding } : {}),
+    };
+    await mutate(current.offPeakTaskId, (t) => ({
+      ...t,
+      pendingOrphanTickets: [...(t.pendingOrphanTickets ?? []), orphan],
+    })).catch(() => undefined);
+    await settleOrphan(current.offPeakTaskId, orphan);
+  }
+
   /** One batch sync pass: apply ticket states, re-take expired, settle finals. */
   async function syncCycle(): Promise<void> {
     await load();
@@ -666,6 +724,12 @@ export function createOffPeakService(options: {
         (await boundToCurrentAccount(t, currentAccount))
       )
         settleOutbox.push(t);
+    const orphanRetries: Array<Promise<void>> = [];
+    for (const t of loaded!)
+      if (t.pendingOrphanTickets?.length && !retaking.has(t.offPeakTaskId))
+        for (const orphan of t.pendingOrphanTickets)
+          orphanRetries.push(settleOrphan(t.offPeakTaskId, orphan));
+    await Promise.allSettled(orphanRetries);
     await Promise.allSettled(
       settleOutbox.map(async (task) => {
         try {
@@ -833,7 +897,7 @@ export function createOffPeakService(options: {
         ticket.accountId !== undefined &&
         ticket.accountId !== current.accountBinding
       ) {
-        await client.settle(ticket.ticketId).catch(() => undefined);
+        await discardOrphan(current, ticket);
         return;
       }
       // Recheck after the take: a cancel or a concurrent replacement during
@@ -847,7 +911,7 @@ export function createOffPeakService(options: {
         after.status === "paused" ||
         TERMINAL_STATUSES.has(after.status)
       ) {
-        await client.settle(ticket.ticketId).catch(() => undefined);
+        await discardOrphan(current, ticket);
         return;
       }
       await mutate(task.offPeakTaskId, (t) => ({

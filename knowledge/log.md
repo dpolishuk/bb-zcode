@@ -1,5 +1,18 @@
 # Knowledge log
 
+## 2026-12-29 (PR #19 review: shutdown and recoverable off-peak tasks)
+
+- **Fixed** dispatch continuing after the bridge closed during a credential
+  read: the scheduler stops claiming tasks, construction checks for closure
+  before starting a ZCode child, and an unsent task releases its claim.
+- **Changed** dispatch of a bound idle-time task when credentials are missing
+  or cannot be read: the task stays queued with backoff and no failure
+  strike. Unbound tasks keep the previous permanent failure.
+- **Fixed** orphan replacement tickets: cleanup settles them only under the
+  issuing account and stores unsettled orphans for a later retry.
+- **Fixed** the replacement-ticket test so it reaches the post-take account
+  comparison.
+
 ## 2026-12-28 (PR #19 review round 5)
 
 - **Fixed** dispatch slots being held by ready tasks whose account is not

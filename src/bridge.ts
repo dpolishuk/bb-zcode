@@ -405,6 +405,12 @@ async function manageOffPeakTasks(
   return `Cancelled idle-time task ${id}.`;
 }
 
+class BridgeClosedError extends Error {
+  constructor() {
+    super("Bridge is closed.");
+  }
+}
+
 export function createBridge(
   config: {
     write?: (message: Message) => void;
@@ -1718,6 +1724,8 @@ export function createBridge(
         accountKnown = false;
       }
     }
+    // close() may have run while credentials were being read.
+    if (closed) return;
     for (const task of offpeak.due(new Date())) {
       if (
         task.accountBinding &&
@@ -1744,7 +1752,7 @@ export function createBridge(
       offPeakDispatching.delete(id);
       return;
     }
-    if (!task || !task.serverTicketId) {
+    if (!task || !task.serverTicketId || closed) {
       offpeak.retryRun(id);
       offPeakDispatching.delete(id);
       return;
@@ -1800,6 +1808,17 @@ export function createBridge(
     try {
       credentials = (await offPeakCredentials?.())!;
     } catch (failure) {
+      if (closed) {
+        offpeak.retryRun(id);
+        offPeakDispatching.delete(id);
+        return;
+      }
+      // A bound task waits for its creating account instead of failing.
+      if (task.accountBinding) {
+        await offpeak.deferRun(id).catch(() => undefined);
+        offPeakDispatching.delete(id);
+        return;
+      }
       // A throwing credential read (e.g. sign-in decrypt failure) must not
       // strand the claim; treat it as a permanent dispatch failure.
       await offpeak
@@ -1815,7 +1834,17 @@ export function createBridge(
       offPeakDispatching.delete(id);
       return;
     }
+    if (closed) {
+      offpeak.retryRun(id);
+      offPeakDispatching.delete(id);
+      return;
+    }
     if (!credentials) {
+      if (task.accountBinding) {
+        await offpeak.deferRun(id).catch(() => undefined);
+        offPeakDispatching.delete(id);
+        return;
+      }
       await offpeak
         .completeRun(
           id,
@@ -1896,6 +1925,7 @@ export function createBridge(
         session.automationOwned = true;
         session.providerOptions = task.providerOptions;
       }
+      if (closed) throw new BridgeClosedError();
       // Persist dispatch progress before the prompt leaves. A task that was
       // cancelled while the dispatcher waited, or whose durable write
       // failed, must not receive the prompt at all.
@@ -1982,6 +2012,13 @@ export function createBridge(
         failure instanceof Error ? failure.message : String(failure);
       if (owned && session)
         await release(session, true, false).catch(() => undefined);
+      if (failure instanceof BridgeClosedError) {
+        // No prompt was sent. Leave the task queued for the next bridge
+        // without recording a failure strike.
+        offpeak.retryRun(id);
+        offPeakDispatching.delete(id);
+        return;
+      }
       if (/ZCode is busy|already has a ZCode session/.test(message)) {
         await offpeak.deferRun(id).catch(() => undefined);
         offPeakDispatching.delete(id);
@@ -2036,6 +2073,7 @@ export function createBridge(
               .providerThreadId
           : (undefined as string | undefined),
       };
+      if (closed) throw new BridgeClosedError();
       client = factory(
         launch,
         params.cwd,
@@ -2081,6 +2119,7 @@ export function createBridge(
       accounts.set(client, account);
       startingClients.set(params.threadId, client);
       const accountError = await prepareAccount(account, client);
+      if (closed) throw new BridgeClosedError();
       const mode = modeFor(params.options);
       if (settings.automationsEnabled) ensureAutomations();
       if (settings.offPeakTasksEnabled) ensureOffPeak(launch);
@@ -2134,7 +2173,7 @@ export function createBridge(
         )
       )
         throw new Error(accountError);
-      if (closed) throw new Error("Bridge is closed.");
+      if (closed) throw new BridgeClosedError();
       if (
         resume &&
         snapshot.session.sessionId !==
