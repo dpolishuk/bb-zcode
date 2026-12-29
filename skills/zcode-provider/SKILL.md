@@ -30,7 +30,10 @@ Use this skill for setup and diagnostics of the `zcode` provider in bb.
   no numeric field for it.
 - Models with a larger native window also list context-budget variants, e.g.
   `GLM-5.3 (256K)` next to `GLM-5.3 (1M)`. A variant runs the same base
-  native model but caps the window reported to bb. The cap survives native
+  native model but caps the window reported to bb. Set
+  `contextBudgetVariantsEnabled` to `false` to remove these variants from the
+  picker; a saved variant selection keeps resolving until another model is
+  chosen. The cap survives native
   background follow-ups and resume; accepting a new model selection replaces
   it. Use the exact ID from `model/list`: only generated aliases map to the
   base model, and real native IDs (including those ending in `-256k`) stay

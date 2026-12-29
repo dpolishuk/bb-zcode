@@ -58,6 +58,10 @@ export function runtimeSettings(raw: unknown) {
     preferences: {
       ...RUNTIME_PREFERENCES,
       appControlEnabled: p.appControlEnabled === true,
+      contextBudgetVariantsEnabled:
+        typeof p.contextBudgetVariantsEnabled === "boolean"
+          ? p.contextBudgetVariantsEnabled
+          : RUNTIME_PREFERENCES.contextBudgetVariantsEnabled,
       subagentRuntimeConfigEnabled: subagents !== undefined,
       memoryEnabled:
         typeof p.memoryEnabled === "boolean"
