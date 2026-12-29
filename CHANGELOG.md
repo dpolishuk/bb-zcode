@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 — 2026-12-29
 
+- Support Linux Coding Plan sign-in through the Secret Service keyring
+  (`enc:v2:os`, requires `libsecret-tools` and an unlocked login keyring).
+  Discover the ZCode desktop version and provider catalog from ZCode's runtime
+  cache when `ZCODE_APP_VERSION` is unset (#17).
+- Support Coding Plan sign-in encrypted with ZCode's managed secret
+  (`enc:v2:env`), using `ZCODE_CREDENTIAL_SECRET`,
+  `ZCODE_CREDENTIAL_SECRET_FILE`, or the user-only `credential-secret` file
+  beside `credentials.json`. Show 5-hour and weekly usage windows for
+  credit-metered plans such as GLM Coding Pro (#19).
+- Bind new idle-time tasks to the Coding Plan account that created them. If a
+  different account is signed in, the task waits for the original account
+  instead of running under the other one. Tasks whose prompt was not sent
+  before the bridge closed return to the queue without counting as a failed
+  attempt (#19).
 - Add the `contextBudgetVariantsEnabled` setting (default on) to remove the
   plugin-generated context-budget model variants (for example `GLM-5.3 (256K)`)
   from the bb model picker. A variant already selected keeps resolving until
