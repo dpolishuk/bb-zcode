@@ -146,7 +146,7 @@ overrides, permission modes, and troubleshooting.
 | bb            | 0.46.1                                 |
 | bb plugin SDK | 0.6.49                                 |
 | ZCode CLI     | 0.16.9 and 0.17.0 · native protocol v1 |
-| Platform      | macOS                                  |
+| Platform      | macOS · Linux (Secret Service keyring) |
 | CLI runtime   | Node.js 24 and 26.5.0                  |
 
 Automated tests cover the bridge contract, streaming, approvals,
@@ -156,8 +156,9 @@ using a deterministic local model fixture.
 
 See the [validation record](docs/validation.md) for what was tested and what
 remains unverified. Personal provider authentication and production model
-connectivity have not been tested. Linux and Windows launch support is
-implemented but has not received the same live verification.
+connectivity have not been tested. Linux launch and Linux Coding Plan sign-in
+are implemented; Windows launch support is implemented but has not received
+the same live verification.
 
 ### Current scope
 
