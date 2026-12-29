@@ -1,5 +1,15 @@
 # Knowledge log
 
+## 2026-12-22 (context-budget variants opt-out)
+
+- **Added** `contextBudgetVariantsEnabled` plugin setting (default true).
+  Turning it off removes plugin-generated context-budget variants (for example
+  `GLM-5.3 (256K)`) from `model/list`; saved variant selections keep resolving,
+  and their reported window stays capped by the saved budget while the base
+  model's native window is known. The setting is omitted from the native
+  `session/requestRuntimePreferences` reply. Updated the protocol contract and
+  configuration docs.
+
 ## 2026-12-14 (Linux Secret Service sign-in, PR #17 review)
 
 - **Added** Linux support for OS-backed desktop sign-in: `CodingPlanHost`
